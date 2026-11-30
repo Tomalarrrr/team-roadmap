@@ -461,19 +461,33 @@ export interface Lockstep {
   seat: Seat;
   state: SlugsState;
   logs: Partial<Record<Seat, SeatLog>>;
-  /** Sealed chunks as far as this client has them, by seat and place. Once written they never change. */
+  /** Sealed chunks as far as this client has them, by seat and place. */
   chunks: Partial<Record<Seat, string[]>>;
+  /** How many sealed chunks the room last said each seat has. One past that may be anyone's, and is not kept. */
+  sealedTo: Partial<Record<Seat, number>>;
   /** Each other seat's promise in this game, as last read. */
   k: Partial<Record<Seat, number>>;
   /** Seats that left a game of more than two: the computer plays them from the tick after. */
   out: Partial<Record<Seat, number>>;
+  /**
+   * Seats whose inputs broke a promise or were replaced. Ticks already run
+   * cannot be taken back on every client alike, so nothing more is read from
+   * them: the match stands still on their turn until they are given up.
+   */
+  refused: Partial<Record<Seat, true>>;
 
-  /** The write of this seat that this client's inputs are built on. */
-  ownSeq: number | undefined;
+  /**
+   * The write of this seat that this client's inputs are built on, NO_WRITE
+   * before the first. The first names it too: no write has that `seq`, so a
+   * copy of the first that arrives late is refused like any other.
+   */
+  ownSeq: number;
   /** Every write of this client's in this game, oldest first: how it tells its own from another tab's. */
   sent: number[];
   /** The last tick this seat promised its inputs complete through. */
   promised: number;
+  /** The promise the room holds for this seat as of `ownSeq`. */
+  roomK: number;
   /**
    * Whether the room, as last read, is playing this game. The rules take a sealed
    * chunk only then: a seal sent after the result is refused, and the seat write
@@ -506,6 +520,8 @@ export interface Lockstep {
   reruns: number;
 }
 
+const NO_WRITE = 0;
+
 export const OTHER_RULES = 'This game was set up on a different version of Slugs. Reload the page, and start a new game.';
 
 /**
@@ -535,11 +551,14 @@ export function newLockstep(match: SlugsMatch, seat: Seat): Lockstep {
     state,
     logs,
     chunks: {},
+    sealedTo: {},
     k: {},
     out: {},
-    ownSeq: undefined,
+    refused: {},
+    ownSeq: NO_WRITE,
     sent: [],
     promised: 0,
+    roomK: 0,
     live: false,
     roomN: 0,
     roomIn: '',
@@ -628,25 +647,29 @@ export function withStored(mine: Entry[], kept: Entry[], k: number): Entry[] {
  * next write refused.
  */
 function behind(ls: Lockstep, seen: number): boolean {
-  return ls.ownSeq !== undefined && seen < ls.ownSeq && ls.sent.includes(seen) && ls.sent.includes(ls.ownSeq);
+  return seen < ls.ownSeq && ls.sent.includes(seen) && ls.sent.includes(ls.ownSeq);
 }
 
 /** A seat's sealed chunks 0..n-1, from what this client has or the room read; undefined while one is missing. */
-function chunksOf(ls: Lockstep, room: SlugsRoom, seat: Seat, n: number): string[] | undefined {
+function chunksOf(ls: Lockstep, room: SlugsRoom, seat: Seat, { n, prev }: SlugsSeatState): string[] | undefined {
   const known = (ls.chunks[seat] ??= []);
+  ls.sealedTo[seat] = n;
   const read = chunksIn(room, ls.game, seat);
   for (let i = known.length; i < n; i++) {
     const text = read?.[chunkKey(i)];
     if (typeof text !== 'string' || text.length > IN_MOST || !INPUT_SHAPE.test(text)) return undefined;
     known.push(text);
   }
+  // The seat itself says what its last chunk holds, and the rules hold it to
+  // that. The chunk may be a stranger's, or a second tab's that was overtaken.
+  if (n > 0 && prev !== undefined) known[n - 1] = prev;
   return known.slice(0, n);
 }
 
 /** Add chunks fetched on their own (getChunks), so the next read of the room can use them. */
 export function addChunks(ls: Lockstep, seat: Seat, byKey: Record<string, string>): void {
   const known = (ls.chunks[seat] ??= []);
-  for (let text = byKey[chunkKey(known.length)]; typeof text === 'string'; text = byKey[chunkKey(known.length)]) {
+  for (let text = byKey[chunkKey(known.length)]; typeof text === 'string' && known.length < (ls.sealedTo[seat] ?? 0); text = byKey[chunkKey(known.length)]) {
     if (text.length > IN_MOST || !INPUT_SHAPE.test(text)) return;
     known.push(text);
   }
@@ -665,20 +688,29 @@ const PLAYBACK_JUMPS = 8;
  */
 export function takeRoom(ls: Lockstep, room: SlugsRoom): Seat[] {
   const missing: Seat[] = [];
+  let late = false;
   ls.live = room.m.status === 'playing' && room.m.game === ls.game;
   if (room.m.game === ls.game && room.m.out) {
     for (const seat of ls.seats) {
       const from = room.m.out[seat];
-      if (from !== undefined && ls.out[seat] === undefined) ls.out[seat] = from;
+      if (from === undefined || ls.out[seat] !== undefined) continue;
+      ls.out[seat] = from;
+      // Ticks run past the hand-over were run on this seat's own inputs, which the others do not count.
+      if (from < ls.state.tick) late = true;
     }
   }
   for (const seat of ls.seats) {
     const log = ls.logs[seat];
     const stored = room.s?.[seat];
-    if (!log || !stored || stored.game !== ls.game || !sound(stored)) continue;
+    if (!log || !stored || stored.game !== ls.game) continue;
+    if (seat !== ls.seat && ls.refused[seat]) continue;
+    if (!sound(stored)) {
+      if (seat !== ls.seat) refuse(ls, seat);
+      continue;
+    }
     if (seat === ls.seat) {
       if (stored.seq === ls.ownSeq || behind(ls, stored.seq)) continue;
-      const chunks = chunksOf(ls, room, seat, stored.n);
+      const chunks = chunksOf(ls, room, seat, stored);
       if (!chunks) {
         missing.push(seat);
         continue;
@@ -689,38 +721,50 @@ export function takeRoom(ls: Lockstep, room: SlugsRoom): Seat[] {
       continue;
     }
     if (stored.k < (ls.k[seat] ?? 0)) continue;
-    const chunks = chunksOf(ls, room, seat, stored.n);
+    const chunks = chunksOf(ls, room, seat, stored);
     if (!chunks) {
       missing.push(seat);
       continue;
     }
     const text = chunks.join('') + stored.in;
+    const before = ls.k[seat] ?? 0;
     if (text !== log.text) {
       // An older read than one already taken in: reads and writes cross on the wire.
-      if (log.text.startsWith(text)) continue;
+      if (log.text.startsWith(text) && stored.k <= before) continue;
       const entries = parseInputs(text);
-      if (!entries) continue;
-      const grew = text.startsWith(log.text);
+      // A seat's text only grows, and only with inputs after its last promise.
+      if (!entries || !text.startsWith(log.text) || entries.slice(log.entries.length).some((entry) => entry.tick <= before)) {
+        refuse(ls, seat);
+        continue;
+      }
       log.text = text;
       log.entries = entries;
-      // The rules let a seat's text only grow while its game is played. One
-      // that did not was read in some other way; it is run again rather than trusted.
-      if (!grew) rerun(ls);
     }
-    const before = ls.k[seat] ?? 0;
     if (stored.k > before) {
       ls.jumps.push(stored.k - before);
       if (ls.jumps.length > PLAYBACK_JUMPS) ls.jumps.shift();
     }
     ls.k[seat] = stored.k;
   }
+  for (const seat of ls.seats) {
+    const from = ls.out[seat];
+    // No more is read from it, so its promise stops short of the hand-over: the inputs taken are all there are.
+    if (ls.refused[seat] && from !== undefined) ls.k[seat] = from;
+  }
+  if (late) rerun(ls);
   return missing;
+}
+
+function refuse(ls: Lockstep, seat: Seat): void {
+  console.warn(`[Slugs] Seat ${seat} changed inputs it had already given; no more are taken from it`);
+  ls.refused[seat] = true;
 }
 
 function takeOwn(ls: Lockstep, stored: SlugsSeatState, chunks: string[], kept: Entry[]): void {
   const log = ownLog(ls);
   ls.ownSeq = stored.seq;
   ls.promised = Math.max(ls.promised, stored.k);
+  ls.roomK = stored.k;
   ls.roomN = stored.n;
   ls.roomIn = stored.in;
   ls.roomPrev = stored.prev;
@@ -817,7 +861,7 @@ export function sending(ls: Lockstep, seq: number): { write: SeatWrite; seal?: S
     n,
     in: text.slice(from),
     ...(prev !== undefined && { prev }),
-    ...(ls.ownSeq !== undefined && { base: ls.ownSeq }),
+    base: ls.ownSeq,
   };
   return seal ? { write, seal } : { write };
 }
@@ -832,10 +876,20 @@ export function sealed(ls: Lockstep, seal: Seal): void {
 export function landed(ls: Lockstep, write: SeatWrite): void {
   if (ls.ownSeq !== write.base) return;
   ls.ownSeq = write.seq;
+  ls.roomK = write.k;
   if (write.n > ls.roomN) ls.sealedLen += ls.roomIn.length;
   ls.roomN = write.n;
   ls.roomIn = write.in;
   ls.roomPrev = write.prev;
+}
+
+/**
+ * Whether the room holds every input of this seat's that the match has run on.
+ * A result recorded before it does would leave the other client waiting for
+ * inputs that, with this client gone to the lobby, never come.
+ */
+export function inputsHeld(ls: Lockstep): boolean {
+  return ls.roomK >= Math.min(ls.state.tick, ls.out[ls.seat] ?? Infinity) && ownLog(ls).text.length === ls.sealedLen + ls.roomIn.length;
 }
 
 /**
@@ -865,6 +919,7 @@ export const REPORT_EVERY = 4;
 /** Whether this seat should write now, given when it last did. */
 export function reportDue(ls: Lockstep, sinceLastMs: number): boolean {
   if (sinceLastMs >= BEAT_LIVE_MS) return true;
+  if (ls.state.phase === 'over') return !inputsHeld(ls);
   if (!myTurn(ls)) return false;
   return ownLog(ls).text !== ls.sentText || ls.state.tick - ls.promised >= REPORT_EVERY;
 }
@@ -890,10 +945,13 @@ export function bufferOf(ls: Lockstep): number {
   return Math.min(BUFFER_MOST, Math.max(BUFFER_LEAST, ...ls.jumps));
 }
 
-/** The furthest tick any seat has promised. Behind it, nothing is new to anyone. */
+/** The furthest tick any seat still listened to has promised. */
 function horizon(ls: Lockstep): number {
-  return Math.max(ls.promised, ...Object.values(ls.k));
+  return Math.max(ls.promised, ...ls.seats.map((seat) => (ls.refused[seat] ? 0 : (ls.k[seat] ?? 0))));
 }
+
+/** Whether this client is far enough behind the rest to hurry. */
+export const catchingUp = (ls: Lockstep) => canStep(ls) && horizon(ls) - ls.state.tick > CATCH_UP_FROM && !(myTurn(ls) && ls.state.tick >= ls.promised);
 
 /**
  * Bring the match up to `now` (a local clock in ms) on the inputs known, and
@@ -915,11 +973,18 @@ export function frame(ls: Lockstep, now: number, input: Input): SlugsState {
     rate = lag < buffer ? 0.8 : lag > 2 * buffer ? 1.5 : 1;
   }
   ls.budget = Math.min(ls.budget + (elapsed / TICK_MS) * rate, FRAME_MOST);
-  if (horizon(ls) - state.tick > CATCH_UP_FROM) ls.budget = CATCH_UP_MOST;
+  const lag = horizon(ls) - state.tick;
+  let owed = lag > CATCH_UP_FROM ? Math.min(lag, CATCH_UP_MOST) : 0;
 
-  while (ls.budget >= 1 && canStep(ls)) {
+  while (canStep(ls)) {
+    // Nobody has seen this seat's turn past its own promise, so however far the
+    // others have promised, its player is owed the time to play it.
+    if (owed >= 1 && !(myTurn(ls) && ls.state.tick >= ls.promised)) {
+      owed -= 1;
+      ls.budget = Math.min(ls.budget, 1);
+    } else if (ls.budget >= 1) ls.budget -= 1;
+    else break;
     step(ls);
-    ls.budget -= 1;
     if (ls.state.tick > ls.shownTo) {
       ls.pending.push(...ls.state.events);
       ls.shownTo = ls.state.tick;

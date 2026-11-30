@@ -97,7 +97,7 @@ function setupsOf(settings: Settings): TeamSetup[] {
 // --- What the readouts show, worked out from the state each frame and only re-rendered when it changes ---
 
 /** Why a weapon cannot be picked now; null when it can. */
-type PickWait = 'theirs' | 'busy' | 'between shots' | 'used' | null;
+type PickWait = 'placing' | 'theirs' | 'busy' | 'between shots' | 'used' | null;
 
 interface TeamBar {
   name: string;
@@ -143,6 +143,7 @@ interface Hud {
 }
 
 function pickWait(state: SlugsState, mine: boolean): PickWait {
+  if (state.phase === 'place') return 'placing';
   if (!mine) return 'theirs';
   const can = canPickWeapon(state);
   return can === true ? null : can;
@@ -223,10 +224,13 @@ interface Tally {
 /** Ticks into a match before which a screen's first frame still counts as seeing it from the start. */
 const TALLY_FROM_TICK = 5;
 
+/** A tool is used, not shot: a jetpack and a rope raise the same event a bazooka does. */
+const isAttack = (w: WeaponId) => WEAPON[w].category !== 'tool' && WEAPON[w].category !== 'utility';
+
 function tallyEvents(tally: Tally, state: SlugsState) {
   for (const e of state.events) {
     if (e.k === 'turn') tally.playing = state.slugs[e.id].team;
-    else if (e.k === 'fire') tally.shots[tally.playing]++;
+    else if (e.k === 'fire' && isAttack(e.w)) tally.shots[tally.playing]++;
     // A fall's damage arrives as a 'hurt' as well, so only those are counted.
     else if (e.k === 'hurt' && state.slugs[e.id].team !== tally.playing) tally.dealt[tally.playing] += e.dmg;
   }
@@ -358,6 +362,7 @@ function moveCursor(groups: WeaponGroup[], from: WeaponId, key: string): WeaponI
 }
 
 const WAIT_NOTE: Record<Exclude<PickWait, null>, (team: string) => string> = {
+  placing: () => 'Slugs are still being placed. Pick once your first turn starts.',
   theirs: (team) => `${team} is playing. You can look now and pick on your turn.`,
   busy: () => 'Finish this move to change weapon.',
   'between shots': () => 'Fire the second shot first.',
@@ -367,7 +372,7 @@ const WAIT_NOTE: Record<Exclude<PickWait, null>, (team: string) => string> = {
 const stockText = (left: number) => (left < 0 ? 'Unlimited' : left === 0 ? 'None left' : `${left} left`);
 
 export const WeaponPanel = memo(function WeaponPanel({
-  set, stock, weapon, wait, canSkip, canSurrender, team, cursor, onCursor, onPick, onSkip, onSurrender,
+  set, stock, weapon, wait, canSkip, canSurrender, team, cursor, onCursor, onPick, onSkip, onSurrender, onHelp,
 }: {
   set: SlugsOptions['weapons'];
   stock: number[];
@@ -381,6 +386,8 @@ export const WeaponPanel = memo(function WeaponPanel({
   onPick: (w: WeaponId) => void;
   onSkip: () => void;
   onSurrender: () => void;
+  /** Set on a touch screen, which has no ? key. */
+  onHelp?: () => void;
 }) {
   const [hover, setHover] = useState<WeaponId | null>(null);
   // The description follows whichever moved last: an arrow press drops the hover until the pointer enters another cell.
@@ -410,11 +417,12 @@ export const WeaponPanel = memo(function WeaponPanel({
                 return (
                   <button
                     key={w}
+                    data-weapon={w}
                     ref={(el) => {
                       if (el) cells.current.set(w, el);
                       else cells.current.delete(w);
                     }}
-                    className={`${styles.weaponCell} ${weapon === w && wait !== 'theirs' ? styles.weaponOn : ''} ${left === 0 ? styles.weaponEmpty : ''}`}
+                    className={`${styles.weaponCell} ${weapon === w && wait !== 'theirs' && wait !== 'placing' ? styles.weaponOn : ''} ${left === 0 ? styles.weaponEmpty : ''}`}
                     aria-disabled={blocked}
                     aria-label={`${WEAPON[w].name}, ${stockText(left).toLowerCase()}`}
                     onClick={() => {
@@ -440,8 +448,13 @@ export const WeaponPanel = memo(function WeaponPanel({
         <span className={styles.muted}> {stockText(shownLeft)}. </span>
         {WEAPON[shown].desc}
       </p>
-      <div className={styles.panelFoot}>
+      <div className={styles.panelFoot} data-foot>
         <span className={styles.panelKeys}>Arrows move, Enter picks, Esc closes</span>
+        {onHelp && (
+          <button className={styles.textBtn} onClick={onHelp} onMouseDown={(e) => e.preventDefault()}>
+            Controls
+          </button>
+        )}
         <button className={styles.textBtn} disabled={!canSkip} onClick={onSkip} onMouseDown={(e) => e.preventDefault()}>
           Skip this turn
         </button>
@@ -522,13 +535,53 @@ const NET_EVERY_MS = 500;
 
 /** `teams`: a match of two ends when one person goes; with more, the computer takes the team over. */
 function onlineNote(net: OnlineStatus, teams: number): string | null {
+  if (net.closed) return 'The room has closed: this match cannot go on';
   if (net.link === 'lost') return 'Connection lost, trying again';
   const away = net.others.find((o) => o.state === 'reconnecting');
   if (away) return `${away.name} is reconnecting: ${away.secondsLeft}s before ${teams > 2 ? 'the computer takes their team' : 'they forfeit'}`;
+  if (net.away) return 'You were away: the computer plays your team';
   const left = net.others.find((o) => o.state === 'left');
   if (left && !net.result) return `${left.name} left: the computer plays their team`;
   return null;
 }
+
+/** Says who left only when that is why it ended: a result this screen could not play out to is a forfeit with nobody gone. */
+function forfeitTitle({ winner, mine }: NonNullable<OnlineStatus['result']>, others: OnlineStatus['others']): string {
+  if (others.length > 0 && others.every((o) => o.state === 'left')) {
+    return `${others.map((o) => o.name).join(' and ')} left the match${mine ? ': you win' : ''}`;
+  }
+  if (mine) return 'The match is over: you win';
+  if (winner === 'draw') return 'The match is over: a draw';
+  const won = others.find((o) => o.seat === winner);
+  return won ? `The match is over: ${won.name} wins` : 'The match is over';
+}
+
+const ALL_KEYS = Object.values(KEY).reduce((all, bit) => all | bit, 0);
+
+function TouchHelp({ onClose }: { onClose: () => void }) {
+  return (
+    <>
+      <dl className={styles.keys}>
+        <dt>← →</dt><dd>Crawl, or turn round; in a jump, steer</dd>
+        <dt>↑ ↓</dt><dd>Aim; with Fine on, more slowly</dd>
+        <dt>Fire</dt><dd>Hold to charge, let go to fire</dd>
+        <dt>Jump</dt><dd>Leap forward; tap twice, leap back</dd>
+        <dt>Hop</dt><dd>Straight up; tap twice, backflip</dd>
+        <dt>Jetpack</dt><dd>↑ ← → thrust; Fire switches it off</dd>
+        <dt>Rope</dt><dd>↑ ↓ climb, ← → swing, Fire or Jump lets go</dd>
+        <dt>Parachute</dt><dd>Picked, Fire while falling opens it</dd>
+        <dt>Tap</dt><dd>Pick the spot, for anything called in or marked</dd>
+        <dt>Drag, pinch</dt><dd>Move and zoom the view</dd>
+      </dl>
+      <div className={styles.panelFoot}>
+        <button className={styles.textBtn} onClick={onClose}>Close</button>
+      </div>
+    </>
+  );
+}
+
+/** The bars' plates take clicks meant for the field, and with them the right-click that opens the weapons there. */
+const noMenu = (e: React.MouseEvent) => e.preventDefault();
 
 const noMouseFocus = (e: React.MouseEvent) => e.preventDefault();
 
@@ -561,9 +614,15 @@ function Battle({
   const [loadError, setLoadError] = useState('');
   const [weaponsOpen, setWeaponsOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [touch, setTouch] = useState(() => window.matchMedia('(pointer: coarse)').matches);
+  const [fine, setFine] = useState(false);
+  const fineRef = useRef(false);
   const [cursor, setCursor] = useState<WeaponId>('bazooka');
+  // The leave question and the end card take the screen: the panels, pads and field behind them answer nothing.
+  const asking = useRef(false);
   // One panel at a time: both open from the same corner and the later one would cover the other.
   const toggleWeapons = useCallback(() => {
+    if (asking.current) return;
     setHelpOpen(false);
     setWeaponsOpen((open) => {
       if (!open && hudRef.current) setCursor(hudRef.current.weapon);
@@ -602,6 +661,8 @@ function Battle({
   // watch the computers finish it with nothing to do; online, the match is everyone's and plays on.
   const knockedOut = Boolean(!match.online && hud && !hud.over && match.driver.mine.length > 0 && match.driver.mine.every((i) => hud.teams[i].out));
   const over = Boolean(hud?.over || forfeit || knockedOut);
+  asking.current = leaving || over;
+  fineRef.current = fine;
   const note = net && hud && onlineNote(net, hud.teams.length);
 
   // Said once at the top when it changes, then gone: the slug's own label and the aim line carry the rest.
@@ -627,17 +688,37 @@ function Battle({
     return () => clearTimeout(t);
   }, [flash]);
 
-  // A finished match has nothing to lose, so the close button needs no question.
+  // A finished match has nothing to lose, so the close button needs no question. One that ends with
+  // the question up drops the question instead: its answer was never given, and the end card is next.
+  const wasOver = useRef(over);
   useEffect(() => {
-    if (leaving && over) onLeave();
-  }, [leaving, over, onLeave]);
+    if (leaving && over) (wasOver.current ? onLeave : onKeepPlaying)();
+    wasOver.current = over;
+  }, [leaving, over, onLeave, onKeepPlaying]);
 
   // Asked whether to leave, a player at this machine should not lose turn time deciding.
   useEffect(() => {
     match.driver.hold?.(leaving);
   }, [match.driver, leaving]);
 
-  const act = useCallback((a: Act) => controls.current.acts.push(a), []);
+  const act = useCallback((a: Act) => {
+    if (!asking.current) controls.current.acts.push(a);
+  }, []);
+
+  /**
+   * Lets keys go that the player did not. Letting fire go shoots, so a charge is lowered first, which picking
+   * the weapon in hand does. Online the state here can be a press behind, so that is sent for any held fire.
+   */
+  const drop = useCallback((bits: number) => {
+    const c = controls.current;
+    const s = lastState.current;
+    if (c.held & bits & KEY.fire && s?.phase === 'turn' && match.driver.mine.includes(s.activeTeam)) c.acts.unshift({ t: 'weapon', w: s.weapon });
+    c.held &= ~bits;
+    c.latched &= ~bits;
+  }, [match.driver]);
+  useEffect(() => {
+    if (leaving) drop(ALL_KEYS);
+  }, [leaving, drop]);
 
   // The scene reads how much of the canvas the HUD strips cover every frame; measured
   // here only when they change size, and handed over through a ref so no frame re-renders.
@@ -677,7 +758,8 @@ function Battle({
           theme: match.theme,
           input(): Input {
             const c = controls.current;
-            return { keys: c.held | c.latched, act: c.acts.shift() };
+            const keys = c.held | c.latched;
+            return { keys: fineRef.current && keys & (KEY.up | KEY.down) ? keys | KEY.fine : keys, act: c.acts.shift() };
           },
           delivered() {
             controls.current.latched = 0;
@@ -699,7 +781,8 @@ function Battle({
             const found = crateNote(state);
             if (found) setFlash((f) => ({ text: found, n: (f?.n ?? 0) + 1, ms: FLASH_MS }));
             const next = hudOf(state, match.driver.mine);
-            const key = JSON.stringify(next);
+            // The end card counts what the readouts don't show, such as slugs still to pop after a surrender.
+            const key = JSON.stringify([next, summaryOf(state, tally.current)]);
             if (key !== hudKey.current) {
               hudKey.current = key;
               const shared = sameShape(hudRef.current, next);
@@ -763,7 +846,16 @@ function Battle({
       if (opensSearch(e)) return;
       e.stopPropagation();
       if (e.type === 'keyup') return;
+      // macOS sends no keyup for a key let go while Cmd is down.
+      if (e.key === 'Meta') drop(ALL_KEYS);
+      // Alt+Left goes back a page.
+      if (bit && e.altKey) e.preventDefault();
       if (e.metaKey || e.ctrlKey || e.altKey) return;
+      // Holding a key is one press: what it did may have put something else under it. Only the panel's cursor runs on.
+      if (e.repeat && !(weaponsOpen && e.key.startsWith('Arrow'))) {
+        e.preventDefault();
+        return;
+      }
       // A question on screen takes the keyboard: its buttons answer Enter and Space, and nothing moves behind it.
       if (leaving) {
         if (e.key === 'Escape') onKeepPlaying();
@@ -777,13 +869,28 @@ function Battle({
       if (weaponsOpen && e.key.startsWith('Arrow')) {
         e.preventDefault();
         const h = hudRef.current;
-        if (h) setCursor((w) => moveCursor(groupsFor(h.set, h.stock), w, e.key));
+        if (!h) return;
+        const groups = groupsFor(h.set, h.stock);
+        const foot = [...battleEl.current!.querySelectorAll<HTMLButtonElement>('[data-foot] button:not(:disabled)')];
+        const at = foot.findIndex((b) => b === document.activeElement);
+        if (at >= 0 && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+          foot[(at + (e.key === 'ArrowRight' ? 1 : foot.length - 1)) % foot.length].focus();
+        } else if (at >= 0) {
+          const to = e.key === 'ArrowUp' ? cursor : moveCursor(groups, cursor, e.key);
+          battleEl.current!.querySelector<HTMLButtonElement>(`[data-weapon="${to}"]`)?.focus();
+        } else if (e.key === 'ArrowDown' && foot.length > 0 && groups[groups.length - 1].list.includes(cursor)) {
+          foot[0].focus();
+        } else {
+          setCursor((w) => moveCursor(groups, w, e.key));
+        }
         return;
       }
       if (weaponsOpen && (e.key === 'Enter' || e.key === ' ')) {
+        // Skip and Surrender, reached with the arrows, answer as buttons do.
+        if ((document.activeElement as HTMLElement | null)?.closest('[data-foot]')) return;
         e.preventDefault();
         const h = hudRef.current;
-        if (!e.repeat && h && h.wait === null && h.stock[WEAPONS.indexOf(cursor)] !== 0) pick(cursor);
+        if (h && h.wait === null && h.stock[WEAPONS.indexOf(cursor)] !== 0) pick(cursor);
         return;
       }
       if (bit) {
@@ -807,7 +914,11 @@ function Battle({
         toggleHelp();
         return;
       }
-      if (e.repeat) return;
+      if (e.key === 'Enter' && hudRef.current?.placing) {
+        e.preventDefault();
+        if (hudRef.current.canSkip) act({ t: 'skip' });
+        return;
+      }
       if (e.key === 'Enter' || e.key === 'Backspace') {
         e.preventDefault();
         jumpKey(e.key);
@@ -825,9 +936,7 @@ function Battle({
       }
     };
     // A key let go while the window was not looking would otherwise stay held.
-    const onBlur = () => {
-      controls.current.held = 0;
-    };
+    const onBlur = () => drop(ALL_KEYS);
     window.addEventListener('keydown', onKey, true);
     window.addEventListener('keyup', onKey, true);
     window.addEventListener('blur', onBlur);
@@ -836,20 +945,19 @@ function Battle({
       window.removeEventListener('keyup', onKey, true);
       window.removeEventListener('blur', onBlur);
     };
-  }, [act, jumpKey, pick, cursor, leaving, over, weaponsOpen, helpOpen, toggleWeapons, toggleHelp, onAskLeave, onKeepPlaying, onSetup, match.online]);
+  }, [act, drop, jumpKey, pick, cursor, leaving, over, weaponsOpen, helpOpen, toggleWeapons, toggleHelp, onAskLeave, onKeepPlaying, onSetup, match.online]);
 
   const hold = (bit: number) => ({
     onPointerDown: (e: React.PointerEvent) => {
       e.currentTarget.setPointerCapture(e.pointerId);
+      if (asking.current) return;
       controls.current.held |= bit;
       controls.current.latched |= bit;
     },
     onPointerUp: () => {
       controls.current.held &= ~bit;
     },
-    onPointerCancel: () => {
-      controls.current.held &= ~bit;
-    },
+    onPointerCancel: () => drop(bit),
     onContextMenu: (e: React.MouseEvent) => e.preventDefault(),
   });
 
@@ -868,30 +976,38 @@ function Battle({
 
   const summary = useMemo(
     () => (over && lastState.current ? summaryOf(lastState.current, tally.current) : null),
-    [over]
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `hud` is renewed whenever the state's summary changes
+    [over, hud]
   );
 
   let endTitle = '';
   if (hud && over) {
     endTitle = forfeit
-      ? `${net!.others.filter((o) => o.state === 'left').map((o) => o.name).join(' and ')} left the match${forfeit.mine ? ': you win' : ''}`
+      ? forfeitTitle(forfeit, net!.others)
       : knockedOut ? (match.driver.mine.length > 1 ? 'Your teams are out' : 'Your team is out')
       : hud.winner ? `${hud.winner} wins` : 'Nobody is left: a draw';
   }
 
   return (
-    <div ref={battleEl} className={styles.battle}>
+    <div
+      ref={battleEl}
+      className={styles.battle}
+      data-touch={touch || undefined}
+      onPointerDownCapture={(e) => {
+        if (e.pointerType === 'touch') setTouch(true);
+      }}
+    >
       <div ref={fieldRef} className={styles.field} />
       {loadError && <div className={styles.centreNote} role="alert">{loadError}</div>}
 
-      <div ref={topRef} className={styles.topBar}>
+      <div ref={topRef} className={styles.topBar} onContextMenu={noMenu}>
         {hud && !over && (
           <>
             {flash && <span key={flash.n} className={styles.flash} style={{ animationDuration: `120ms, ${flash.ms}ms` }} role="status">{flash.text}</span>}
             {hud.placing && (hud.mine ? (
               <>
                 <span className={styles.note}>Tap or click where {hud.slug} starts</span>
-                <button className={styles.note} onClick={skip} onMouseDown={noMouseFocus}>Place it for me</button>
+                <button className={styles.note} onClick={skip} onMouseDown={noMouseFocus}>{touch ? 'Place it for me' : 'Place it for me (Enter)'}</button>
               </>
             ) : (
               <span className={styles.note}>{hud.team} is placing {hud.slug}</span>
@@ -909,41 +1025,45 @@ function Battle({
         )}
       </div>
 
-      <div ref={bottomRef} className={styles.bottomBar}>
+      <div ref={bottomRef} className={styles.bottomBar} onContextMenu={noMenu}>
         {hud && (
           <>
             <div className={styles.clockArea}>{hud.clock !== null && !over && <Clock seconds={hud.clock} />}</div>
             <TeamBars teams={hud.teams} most={hud.most} />
             <div className={styles.windArea}><Wind wind={hud.wind} most={hud.windMost} /></div>
-            <div className={styles.touchPad} data-area="pad">
-              <button className={styles.touchBtn} {...hold(KEY.left)} aria-label="Crawl left">←</button>
-              <button className={styles.touchBtn} {...hold(KEY.up)} aria-label="Aim up">↑</button>
-              <button className={styles.touchBtn} {...hold(KEY.down)} aria-label="Aim down">↓</button>
-              <button className={styles.touchBtn} {...hold(KEY.right)} aria-label="Crawl right">→</button>
-            </div>
-            <div className={styles.touchPad} data-area="act">
-              <button className={`${styles.touchBtn} ${styles.touchWide}`} onClick={toggleWeapons} aria-expanded={weaponsOpen}>
-                Weapons
-              </button>
-              {hud.mine && hud.fuse !== null && (
-                <button className={styles.touchBtn} onClick={() => act({ t: 'fuse', n: (hud.fuse! % 5) + 1 })} aria-label={`Fuse ${hud.fuse} seconds, tap for the next`}>
-                  {hud.fuse} s
+            <div className={styles.pads}>
+              <div className={styles.touchPad} data-area="pad">
+                <button className={styles.touchBtn} {...hold(KEY.left)} aria-label="Crawl left">←</button>
+                <button className={styles.touchBtn} {...hold(KEY.up)} aria-label="Aim up">↑</button>
+                <button className={styles.touchBtn} {...hold(KEY.down)} aria-label="Aim down">↓</button>
+                <button className={styles.touchBtn} {...hold(KEY.right)} aria-label="Crawl right">→</button>
+                <button className={styles.touchBtn} onClick={() => setFine((f) => !f)} aria-pressed={fine} aria-label="Fine aim">Fine</button>
+              </div>
+              <div className={styles.touchPad} data-area="act">
+                <button className={`${styles.touchBtn} ${styles.touchWide}`} onClick={toggleWeapons} aria-expanded={weaponsOpen}>
+                  Weapons
                 </button>
-              )}
-              {hud.mine && hud.bounce && (
-                <button className={styles.touchBtn} onClick={() => act({ t: 'bounce' })} aria-label={`Bounce ${hud.bounce}, tap to swap`}>
-                  {hud.bounce === 'high' ? 'High' : 'Low'}
-                </button>
-              )}
-              {/* Tapped twice it jumps back, as Enter pressed twice does. */}
-              <button className={styles.touchBtn} onClick={() => jumpKey('Enter')}>Jump</button>
-              <button className={`${styles.touchBtn} ${styles.touchFire}`} {...hold(KEY.fire)}>Fire</button>
+                {hud.mine && hud.fuse !== null && (
+                  <button className={styles.touchBtn} onClick={() => act({ t: 'fuse', n: (hud.fuse! % 5) + 1 })} aria-label={`Fuse ${hud.fuse} seconds, tap for the next`}>
+                    {hud.fuse} s
+                  </button>
+                )}
+                {hud.mine && hud.bounce && (
+                  <button className={styles.touchBtn} onClick={() => act({ t: 'bounce' })} aria-label={`Bounce ${hud.bounce}, tap to swap`}>
+                    {hud.bounce === 'high' ? 'High' : 'Low'}
+                  </button>
+                )}
+                {/* Tapped twice it jumps back, as Enter pressed twice does. */}
+                <button className={styles.touchBtn} onClick={() => jumpKey('Enter')}>Jump</button>
+                <button className={styles.touchBtn} onClick={() => jumpKey('Backspace')}>Hop</button>
+                <button className={`${styles.touchBtn} ${styles.touchFire}`} {...hold(KEY.fire)}>Fire</button>
+              </div>
             </div>
           </>
         )}
       </div>
 
-      {weaponsOpen && hud && (
+      {weaponsOpen && hud && !leaving && !over && (
         <WeaponPanel
           set={hud.set}
           stock={hud.stock}
@@ -957,10 +1077,15 @@ function Battle({
           onPick={pick}
           onSkip={skip}
           onSurrender={surrender}
+          onHelp={touch ? toggleHelp : undefined}
         />
       )}
 
-      {helpOpen && (
+      {helpOpen && !leaving && !over && (touch ? (
+        <div className={styles.panel} role="dialog" aria-label="Controls">
+          <TouchHelp onClose={toggleHelp} />
+        </div>
+      ) : (
         <div className={styles.panel} role="dialog" aria-label="Controls">
           <dl className={styles.keys}>
             <dt>← →</dt><dd>Crawl, or turn round; in a jump, steer, to carry it over or up onto a ledge</dd>
@@ -981,7 +1106,7 @@ function Battle({
             <dt>Esc</dt><dd>Close a panel, or leave the match</dd>
           </dl>
         </div>
-      )}
+      ))}
 
       {leaving && !over && (
         <div className={styles.centre} role="alertdialog" aria-label="Leave the match">
@@ -1343,7 +1468,8 @@ function recallSetup(): Settings {
   if (!raw) return FIRST_SETUP;
   let saved: Partial<Record<keyof Settings, unknown>>;
   try {
-    saved = JSON.parse(raw);
+    // A saved 'null' is JSON too.
+    saved = JSON.parse(raw) ?? {};
   } catch (err) {
     console.warn('[Slugs] The saved setup is not JSON, so it is ignored:', err);
     return FIRST_SETUP;
@@ -1445,6 +1571,8 @@ export function SlugsGame({ onClose, isSearchOpen, inviteCode }: SlugsGameProps)
 
   const backToLobby = useCallback(() => {
     setMatch(null);
+    // The question, if it was up, was about the match that has gone.
+    setLeaving(null);
     setInLobby(true);
   }, []);
 
@@ -1467,7 +1595,7 @@ export function SlugsGame({ onClose, isSearchOpen, inviteCode }: SlugsGameProps)
     const onKey = (e: KeyboardEvent) => {
       if (isSearchOpenRef.current || opensSearch(e)) return;
       e.stopPropagation();
-      if (e.key !== 'Escape') return;
+      if (e.key !== 'Escape' || e.repeat) return;
       if (inLobby) setInLobby(false);
       else onClose();
     };

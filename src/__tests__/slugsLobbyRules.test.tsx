@@ -80,7 +80,6 @@ describe('a new room', () => {
   it('is set up on this client’s rules', async () => {
     await open('session-a', lobby(undefined), null);
     await act(async () => button('Create a room').click());
-    expect(api.setSettings).toHaveBeenCalledTimes(1);
     const set = vi.mocked(api.setSettings).mock.calls[0][2];
     expect(sameRules(set)).toBe(true);
     expect(decodeSettings(set)).toEqual(settingsOf(choicesOf(DEFAULT_SETTINGS)));
@@ -101,8 +100,14 @@ describe('a room on other rules', () => {
   });
 
   it('is left alone by the host while it is still being made', async () => {
-    await open('session-a', lobby(undefined));
-    expect(api.setSettings).not.toHaveBeenCalled();
+    let made = () => {};
+    vi.mocked(api.setSettings).mockImplementationOnce(() => new Promise((done) => (made = done)));
+    await open('session-a', lobby(undefined), null);
+    await act(async () => button('Create a room').click());
+    await act(async () => {});
+    expect(api.setSettings).toHaveBeenCalledTimes(1);
+    vi.mocked(api.getRoom).mockResolvedValue(lobby(stamped('')));
+    await act(async () => made());
   });
 
   it('is left alone, and can be started, when it is on the host’s own rules', async () => {

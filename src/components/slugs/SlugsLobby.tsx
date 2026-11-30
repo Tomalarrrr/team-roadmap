@@ -54,15 +54,20 @@ interface LobbyProps {
   onChoices: (choices: MatchChoices) => void;
 }
 
+/** For a page with no storage: one id for everyone would put both people in the same seat. It does not survive a reload. */
+const PAGE_ID = crypto.randomUUID();
+/** The name field's own limit. A name kept from elsewhere in the app can be past what the rules let a room hold. */
+const NAME_MOST = 16;
+
 function who(): { sessionId: string; name: string } {
   try {
     return {
-      sessionId: sessionStorage.getItem('roadmap-user-id') || 'anonymous',
-      name: sessionStorage.getItem('roadmap-user-name') || 'Player',
+      sessionId: sessionStorage.getItem('roadmap-user-id') || PAGE_ID,
+      name: (sessionStorage.getItem('roadmap-user-name') || 'Player').slice(0, NAME_MOST),
     };
   } catch {
     // sessionStorage blocked (private browsing): use defaults
-    return { sessionId: 'anonymous', name: 'Player' };
+    return { sessionId: PAGE_ID, name: 'Player' };
   }
 }
 
@@ -261,12 +266,25 @@ export function SlugsLobby({ onStart, onBack, inviteCode, choices, onChoices }: 
   }, [code, match, mySeat, me.sessionId, onStart]);
 
   // A host who reloads onto other rules moves the room onto theirs, which asks
-  // everyone else to be ready again. A room just made has no `set` until its
-  // first settings land, and is left to handleCreate.
-  const restamp = match?.set && settings && !rulesMatch && match.status !== 'playing' && mySeat && host === mySeat ? match.set : null;
+  // everyone else to be ready again. A room whose first settings never landed
+  // takes this host's own setup; while handleCreate is sending them, it is busy.
+  const unstamped = Boolean(match && settings && !rulesMatch && match.status !== 'playing' && mySeat && host === mySeat && (match.set || !busy));
+  const restamp = unstamped ? encodeSettings(match!.set ? settings! : settingsOf(choices)) : null;
   useEffect(() => {
     if (!code || restamp === null) return;
-    setSettings(code, me.sessionId, stamped(encodeSettings(decodeSettings(restamp)!))).catch((err: Error) => setError(err.message));
+    let timer = 0;
+    let stopped = false;
+    const send = () => {
+      setSettings(code, me.sessionId, stamped(restamp)).catch((err: Error) => {
+        setError(err.message);
+        if (!stopped) timer = window.setTimeout(send, BEAT_IDLE_MS);
+      });
+    };
+    send();
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+    };
   }, [code, restamp, me.sessionId]);
 
   // Ready means ready for these rules: once the room's differ from this tab's,
@@ -307,7 +325,7 @@ export function SlugsLobby({ onStart, onBack, inviteCode, choices, onChoices }: 
         <span className={styles.title}>Slugs online</span>
         <div className={styles.form}>
           <Field name="Your name">
-            <input className={styles.pick} value={name} maxLength={16} onChange={(e) => setName(e.target.value)} />
+            <input className={styles.pick} value={name} maxLength={NAME_MOST} onChange={(e) => setName(e.target.value)} />
           </Field>
         </div>
         <button className={styles.primaryBtn} onClick={handleCreate} disabled={busy || Boolean(code)}>

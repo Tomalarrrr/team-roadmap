@@ -471,7 +471,8 @@ class SlugsScene extends Phaser.Scene {
     }
     const flying = s.slugs.find((slug) => slug.alive && slug.mode === 'air' && slug.blown);
     if (flying) return follow(px(flying.x), px(flying.y));
-    const held = { x: this.boomAt.x, y: this.boomAt.y, fast: false };
+    // Nothing followed since the turn began (a skip, a drowning, the clock running out): there is only the slug to hold on.
+    const held = this.boomAt.t < 0 ? { ...this.activeTarget(), fast: false } : { x: this.boomAt.x, y: this.boomAt.y, fast: false };
     if (now - this.boomAt.t < 1200) return held;
     if (s.phase === 'over') {
       // The last shooter may have drowned or be on the losing side: the end looks at the winners, or stays put on a draw.
@@ -586,8 +587,11 @@ class SlugsScene extends Phaser.Scene {
       }
       if (e.button !== 0) return;
       canvas.setPointerCapture(e.pointerId);
+      // A press that became a context menu may never be let go.
+      down.delete(e.pointerId);
+      // A second finger makes it a pinch, and a tap picks a point only with one.
+      moved = down.size > 0;
       down.set(e.pointerId, local(e));
-      moved = false;
       if (down.size === 2) pinch = spread();
     };
     const onMove = (e: PointerEvent) => {
@@ -627,7 +631,7 @@ class SlugsScene extends Phaser.Scene {
         return;
       }
       const use = WEAPON[s.weapon].use;
-      if ((use !== 'target' && use !== 'mark') || !this.hooks.driver.mine.includes(s.activeTeam) || s.phase !== 'turn') return;
+      if ((use !== 'target' && use !== 'mark') || !this.hooks.driver.mine.includes(s.activeTeam) || (s.phase !== 'ready' && s.phase !== 'turn')) return;
       const w = this.toWorld(was.x, was.y);
       this.hooks.act({ t: 'target', x: Math.round(w.x), y: Math.round(w.y) });
     };
@@ -642,6 +646,8 @@ class SlugsScene extends Phaser.Scene {
     };
     const onMenu = (e: MouseEvent) => {
       e.preventDefault();
+      // Ctrl+click and a long press ask for the menu with the pointer down, and letting go then picks nothing.
+      moved = true;
       this.hooks.menu();
     };
     const onKey = () => {
@@ -1424,12 +1430,12 @@ class SlugsScene extends Phaser.Scene {
       g.fillStyle(colour, 1);
       g.fillTriangle(ax - 4.5 * k, tip - 7 * k, ax + 4.5 * k, tip - 7 * k, ax, tip - 1.5 * k);
     }
-    if (s.phase !== 'turn') return;
+    if (s.phase !== 'ready' && s.phase !== 'turn') return;
     const spec = WEAPON[s.weapon];
     const use = spec.use;
     const mine = this.hooks.driver.mine.includes(s.activeTeam);
     if (s.mark && use === 'mark') this.crosshair(g, s.mark.x, s.mark.y, colour);
-    if ((use === 'charge' || use === 'shot' || use === 'mark') && spec.aims) {
+    if (s.phase === 'turn' && (use === 'charge' || use === 'shot' || use === 'mark') && spec.aims) {
       const dx = (slug.facing * cosDeg(slug.aim)) / ONE;
       const dy = -sinDeg(slug.aim) / ONE;
       if (s.charging) {
