@@ -118,12 +118,12 @@ function runOut(r: Replay) {
   return { events, ticks: r.state.tick - start };
 }
 
-// Seed 2 for the person's turns: seed 1's match stopped having one worth a replay when a jar
-// or grenade slowed against a slug began coming to rest on it.
+// Seed 6 for the person's turns: under solid bed and foot grip they walk into the water
+// without firing on seed 2, so there is no shot to show again. Seed 6 has two worth showing.
 // Each plays a match of computer turns to find one: seconds, not milliseconds, on a loaded machine.
 describe('the replay', { timeout: 30_000 }, () => {
   it('leaves the match exactly as it was, and shares nothing with it', () => {
-    const { live, log, r } = find(2, true);
+    const { live, log, r } = find(6, true);
     // cloneState, not structuredClone: under jsdom the latter's arrays are another realm's, and toEqual tells them apart.
     const kept = cloneState(live);
     expect(r.state.terrain).not.toBe(live.terrain);
@@ -142,7 +142,7 @@ describe('the replay', { timeout: 30_000 }, () => {
   it('shows the shot again, from before it, to the damage the match took', () => {
     for (const human of [true, false]) {
       // A replay cut short by REPLAY_MOST stops before the tally; this one has to reach it.
-      const { live, log, r } = find(human ? 2 : 8, human, (f) => f.r.end < f.log.pin!.tick + 250);
+      const { live, log, r } = find(human ? 6 : 8, human, (f) => f.r.end < f.log.pin!.tick + 250);
       const pin = log.pin!;
       const { events } = runOut(r);
       expect(r.state.tick).toBe(r.end);
@@ -160,7 +160,7 @@ describe('the replay', { timeout: 30_000 }, () => {
   });
 
   it('starts at least LEAD_IN ticks before the shot, unless the turn began closer to it', () => {
-    const { log, r } = find(2, true);
+    const { log, r } = find(6, true);
     const from = r.state.tick;
     let shotAt = -1;
     while (shotAt < 0 && stepReplay(r)) {
@@ -171,7 +171,7 @@ describe('the replay', { timeout: 30_000 }, () => {
 
   it('is not shown when the recording does not come out where the match did', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const { log, live } = find(2, true);
+    const { log, live } = find(6, true);
     const pin = log.pin!;
     // The person's presses on the ticks of the replay, flipped: their shot now goes elsewhere.
     for (let t = pin.tick; t < live.tick; t++) log.inputs[t - log.from] = { keys: KEY.left | KEY.fire };

@@ -240,17 +240,22 @@ describe('explosions', () => {
     return { lost: 100 - s.slugs[1].hp, moved: px(s.slugs[1].x) - 1000 };
   }
 
-  it('a slug at the rim of a blast is moved as well as hurt', () => {
-    const rim = after(47);
-    expect(rim.lost).toBe(2);
-    expect(rim.moved).toBeGreaterThanOrEqual(10);
+  it('a standing slug at the rim of a blast is hurt and holds its ground', () => {
+    expect(after(47)).toEqual({ lost: 2, moved: 0 });
   });
 
-  it('a slug just past the crater is shoved without damage, and one well past it is left alone', () => {
-    const near = after(50);
-    expect(near.lost).toBe(0);
-    expect(near.moved).toBeGreaterThanOrEqual(8);
-    expect(after(72)).toEqual({ lost: 0, moved: 0 });
+  it('a slug in the air just past the crater is shoved without damage, a standing one is not, and one well past it is left alone', () => {
+    const shoved = (gap: number) => {
+      const s = lab();
+      stand(s, 1, 1000);
+      s.slugs[1].mode = 'air';
+      explode(s, 996 - gap, FLOOR - 2, 50, 48, 0);
+      return { lost: 100 - s.slugs[1].hp, speed: Math.hypot(s.slugs[1].vx, s.slugs[1].vy) };
+    };
+    expect(shoved(50).lost).toBe(0);
+    expect(shoved(50).speed).toBeGreaterThan(ONE / 2);
+    expect(shoved(72)).toEqual({ lost: 0, speed: 0 });
+    expect(after(50)).toEqual({ lost: 0, moved: 0 });
   });
 
   it('inside the crater the throw still grows with the damage', () => {
@@ -261,8 +266,8 @@ describe('explosions', () => {
       explode(s, 996 - gap, FLOOR - 2, 50, 48, 0);
       return Math.hypot(s.slugs[1].vx, s.slugs[1].vy);
     };
-    expect(thrown(24)).toBeGreaterThan(thrown(38));
-    expect(thrown(38)).toBeGreaterThan(thrown(47));
+    expect(thrown(10)).toBeGreaterThan(thrown(24));
+    expect(thrown(24)).toBeGreaterThan(2 * ONE);
   });
 
   it('a blast level with a standing slug, or above it, throws it out of the crater and away, not back into it', () => {

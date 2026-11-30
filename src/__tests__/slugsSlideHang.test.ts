@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { H, ONE, W, advance, fits, newGame, type SlugsState } from '../slugsGameLogic';
+import { H, ONE, W, advance, explode, fits, newGame, type SlugsState } from '../slugsGameLogic';
 
 /**
  * Flat land at row 300 with a pit `wide` px across at x 1482, the shape on 'forts' (seed 1014)
@@ -39,16 +39,34 @@ function pitWorld(wide: number): SlugsState {
 }
 
 describe('a slide that never stops', () => {
-  it('still rocks in the pit long after a settle would end, so the case is live', () => {
+  it('rocks for seconds, so the case is live, but is stood still within six', () => {
     const s = pitWorld(8);
-    for (let i = 0; i < 1000; i++) advance(s, { keys: 0 });
+    for (let i = 0; i < 200; i++) advance(s, { keys: 0 });
     expect(s.slugs[0].mode).toBe('slide');
+    for (let i = 0; i < 100; i++) advance(s, { keys: 0 });
+    expect(s.slugs[0].mode).toBe('stand');
   });
 
-  it('is stood still when the settle runs out, and the next turn comes', () => {
+  it('starts its count again once it stands', () => {
+    const s = pitWorld(8);
+    for (let i = 0; i < 300; i++) advance(s, { keys: 0 });
+    expect(s.slugs[0].slid).toBe(0);
+  });
+
+  it('starts its count again at a fresh throw', () => {
+    const s = pitWorld(8);
+    for (let i = 0; i < 200; i++) advance(s, { keys: 0 });
+    const slug = s.slugs[0];
+    expect(slug.slid).toBeGreaterThan(100);
+    explode(s, Math.trunc(slug.x / ONE) + 10, Math.trunc(slug.y / ONE), 45, 40, 0);
+    expect(slug.mode).toBe('air');
+    expect(slug.slid).toBe(0);
+  });
+
+  it('lets the next turn come long before the settle runs out', () => {
     const s = pitWorld(8);
     let ticks = 0;
-    while (ticks < 5000 && !(s.phase === 'ready' || s.phase === 'turn')) {
+    while (ticks < 600 && !(s.phase === 'ready' || s.phase === 'turn')) {
       advance(s, { keys: 0 });
       ticks++;
     }

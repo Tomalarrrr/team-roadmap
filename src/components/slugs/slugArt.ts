@@ -6,7 +6,7 @@
 // the same seed gives the same picture on every machine (online players see one
 // battlefield) and the colouring can be tested without a real canvas.
 
-import type { CrateKind, Obj } from '../../slugsGameLogic';
+import { BED_TOP, type CrateKind, type Obj } from '../../slugsGameLogic';
 import { THEMES, type DetailKind, type Theme, type ThemeId } from './slugThemes';
 
 // Noise
@@ -370,6 +370,10 @@ function detailTone(d: Detail, x: number, y: number): number {
 }
 
 // Land colouring
+
+/** The seabed's courses of rock, px deep, and the blocks along each, px wide. */
+const BED_COURSE = 11;
+const BED_BLOCK = 29;
 
 /** Pebbles in 'blotch' earth: at most one per cell of this many world px. */
 const PEBBLE = 8;
@@ -857,6 +861,17 @@ export function terrainPixels(
         // The soil just under a grass crust sits in its shade.
         const under = uf - crustCol[c];
         if (!bare && under > 0 && under <= 3 * k) shadow += (1 - under / (3 * k + 1)) * 0.3;
+      }
+      // The seabed is dark jointed rock under a pale lip, crust and all, as nothing digs it.
+      if (v0 === 1 && yi >= BED_TOP) {
+        const row = Math.floor((yi - BED_TOP - 2) / BED_COURSE);
+        const along = x + (hash3(row, 7, s1) % BED_BLOCK) + nB[c] * 4;
+        const joint = (yi - BED_TOP - 2) % BED_COURSE === 0 || along % BED_BLOCK < 1;
+        const s = yi < BED_TOP + 2 ? 0.45 : joint ? 0.85 : 0.5 + (hash3(row, Math.floor(along / BED_BLOCK), s2) % 3) * 0.06;
+        const to = yi < BED_TOP + 2 ? pal.lit : pal.outline;
+        red += (to[0] - red) * s;
+        grn += (to[1] - grn) * s;
+        blu += (to[2] - blu) * s;
       }
       if (d <= 8) shadow = Math.max(shadow, 0.5 * (1 - 0.6 * sunny));
       if (dn <= 6) shadow += ((7 - dn) / 7) * 0.3;

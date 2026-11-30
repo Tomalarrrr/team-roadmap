@@ -104,6 +104,8 @@ export const START_HP = 100;
 /** Sudden death: every slug to 1 hp, then the water rises this much each turn. */
 export const WATER_RISE = 20;
 export const WATER_START = H - 70;
+/** The most push from a blast a slug's hold on the land stands up to. Ours. */
+const FOOT_GRIP = 2 * ONE;
 /** Ticks the board must be still before the turn's damage is counted. Ours. */
 const QUIET_TICKS = 25;
 /** Longest a turn waits for the board to settle. Ours. */
@@ -606,6 +608,8 @@ export interface Slug {
   walk: number;
   /** Ticks since it last moved, for the drawing. */
   still: number;
+  /** Ticks spent sliding since it last stood or was thrown, hops between slides included. */
+  slid: number;
 }
 
 /** What set off a blast: a projectile, a weapon fired straight, a barrel, a mine, a weapon crate, or a slug popping. */
@@ -865,7 +869,7 @@ export function buildTerrain(seed: number): Uint8Array {
     const cx = a + 60 + randInt(g, Math.max(1, b - a - 120));
     const cy = top[cx] + 50 + randInt(g, Math.max(1, WATER_START - top[cx]));
     const r = 18 + randInt(g, 40);
-    carve(t, cx, cy, r);
+    carve(t, cx, cy, r, false);
   }
   const chunks = randInt(g, 4);
   for (let i = 0; i < chunks; i++) {
@@ -902,18 +906,30 @@ function smooth(t: Uint8Array): Uint8Array {
 /** Terrain value for land nothing can carve: blasts, tools and girders leave it as it is. */
 export const STEEL = 3;
 
+/**
+ * The seabed: the map's own land from this row down, which nothing digs in play. Without it a
+ * crater on low ground opened straight onto the water and drowned healthy slugs. A girder down
+ * here can still be blown away.
+ */
+export const BED_TOP = WATER_START - 40;
+
+const inBed = (t: Uint8Array, i: number) => i >= BED_TOP * W && t[i] === 1;
+
 function clearSpan(t: Uint8Array, from: number, to: number): void {
-  for (let i = from; i < to; i++) if (t[i] !== STEEL) t[i] = 0;
+  for (let i = from; i < to; i++) if (t[i] !== STEEL && !inBed(t, i)) t[i] = 0;
 }
 
-export function carve(t: Uint8Array, cx: number, cy: number, r: number): void {
+/** Blow a round hole in the land. A map being made passes `bed` false, as its own hollows reach the water. */
+export function carve(t: Uint8Array, cx: number, cy: number, r: number, bed = true): void {
   for (let dy = -r; dy <= r; dy++) {
     const y = cy + dy;
     if (y < 0 || y >= H) continue;
     const span = isqrt(r * r - dy * dy);
     const x0 = Math.max(0, cx - span);
     const x1 = Math.min(W - 1, cx + span);
-    if (x1 >= x0) clearSpan(t, y * W + x0, y * W + x1 + 1);
+    if (x1 < x0) continue;
+    if (bed) clearSpan(t, y * W + x0, y * W + x1 + 1);
+    else t.fill(0, y * W + x0, y * W + x1 + 1);
   }
 }
 
@@ -1520,7 +1536,7 @@ export function newGame(seed: number, setups: TeamSetup[], perTeam: number, opti
       const hp = buildHp(opts.startHp, build);
       state.slugs.push({
         id, team: ti, name: names[id % names.length], build, salted: false, x: 0, y: 0, vx: 0, vy: 0, mode: 'stand', blown: false,
-        facing: 1, aim: 0, hp, shown: hp, alive: true, drowned: false, walk: 0, still: 0,
+        facing: 1, aim: 0, hp, shown: hp, alive: true, drowned: false, walk: 0, still: 0, slid: 0,
       });
     }
     state.teams.push(team);
@@ -1776,6 +1792,7 @@ function knock(slug: Slug, vx: number, vy: number, blown: boolean): void {
   if (slug.mode !== 'rope' && slug.mode !== 'jet') slug.mode = 'air';
   slug.blown = blown;
   slug.still = 0;
+  slug.slid = 0;
 }
 
 /**
@@ -1838,7 +1855,10 @@ export function explode(state: SlugsState, x: number, y: number, damage: number,
     const dmg = blastDamage(damage, crater, dist);
     const push = Math.min(SPEED_CAP, Math.max(dmg * KNOCK_PER_HP, atLeast(dist)));
     if (push <= 0) continue;
-    throwFrom(slug, kx, ky, push);
+    // A slug with its feet on the land holds on through a light push. A harder one throws it whole:
+    // less what it held, a middling blast only hopped it, and it slid back into the crater.
+    const grip = slug.mode === 'stand' || slug.mode === 'slide' ? FOOT_GRIP : 0;
+    if (push > grip) throwFrom(slug, kx, ky, push);
     hurt(state, slug, dmg);
   }
   const pushBody = (b: { x: number; y: number; vx: number; vy: number; rest: boolean }) => {
@@ -2046,7 +2066,8 @@ function stepBorer(state: SlugsState, p: Proj, live: boolean): ProjFate {
     if (live) state.events.push({ k: 'splash', x: ix, big: false });
     return 'gone';
   }
-  if (p.dig <= 0 || slugHitBy(state, p, ix, iy)) return 'boom';
+  // Let into the seabed it would tunnel on out of sight, leaving no hole.
+  if (p.dig <= 0 || (solidAt(state.terrain, ix, iy) && inBed(state.terrain, iy * W + ix)) || slugHitBy(state, p, ix, iy)) return 'boom';
   if (live) {
     carve(state.terrain, ix, iy, BORER_HOLE);
     state.events.push({ k: 'land', x0: ix - BORER_HOLE, y0: iy - BORER_HOLE, x1: ix + BORER_HOLE, y1: iy + BORER_HOLE });
@@ -2451,6 +2472,9 @@ function land(state: SlugsState, slug: Slug, impact: number): void {
 
 const SLIDE_STOP = ONE / 2;
 
+/** Longest a slug slides without standing: past this it is rocking in a hollow, not going anywhere. Ours. */
+const SLIDE_MOST = 5 * 50;
+
 /** Which way the land under a slug's feet faces. */
 const groundUnder = (t: Uint8Array, slug: Slug) => normalAt(t, px(slug.x), px(slug.y) + SLUG_HALF_H);
 
@@ -2471,6 +2495,7 @@ function stepSlug(state: SlugsState, slug: Slug): void {
   if (state.using && slug.id === state.active && (state.using.w === 'blowtorch' || state.using.w === 'drill')) return;
   switch (slug.mode) {
     case 'stand':
+      slug.slid = 0;
       if (!grounded(t, px(slug.x), px(slug.y)) && !onBarrel(state, slug)) {
         slug.mode = 'air';
         slug.vx = 0;
@@ -2478,6 +2503,10 @@ function stepSlug(state: SlugsState, slug: Slug): void {
       }
       return;
     case 'slide': {
+      if (++slug.slid > SLIDE_MOST) {
+        standStill(slug);
+        return;
+      }
       const drop = dropAt(t, px(slug.x), px(slug.y) + SLUG_HALF_H);
       const steep = !holds(drop) && !onBarrel(state, slug);
       slug.vx = Math.trunc((slug.vx * FRICTION) / ONE) + (steep ? downhill(state, drop) : 0);
@@ -3406,7 +3435,8 @@ function placeGirder(state: SlugsState, slug: Slug, cx: number, cy: number): boo
   if (cells.length === 0) return false;
   if (state.slugs.some((s) => s.alive && covers(px(s.x), px(s.y), SLUG_HALF_W, SLUG_HALF_H))) return false;
   if (state.objs.some((o) => covers(px(o.x), px(o.y), BARREL_HALF.w, BARREL_HALF.h))) return false;
-  for (const c of cells) if (state.terrain[c] !== STEEL) state.terrain[c] = 2;
+  // Over the seabed it would turn land nothing digs into girder, which a blast takes away.
+  for (const c of cells) if (state.terrain[c] !== STEEL && !inBed(state.terrain, c)) state.terrain[c] = 2;
   state.events.push(
     { k: 'girder', x0, y0, x1, y1 },
     { k: 'land', x0: Math.min(x0, x1) - GIRDER_THICK, y0: Math.min(y0, y1) - GIRDER_THICK, x1: Math.max(x0, x1) + GIRDER_THICK, y1: Math.max(y0, y1) + GIRDER_THICK },

@@ -273,6 +273,13 @@ mechanic is worth having it gets an original name and look (seedpod, jar, snail,
 | 2026-11-30 | Local match in Chrome, desktop and 375 px | Sizes 80, 100 and 130 health; sticky on a slope 34 damage; puffball threw a slug and a crate; salt label; hail 100 to 71. No console errors |
 | 2026-11-30 | All slug files before release, on a machine loaded 22 to 35 by other work | `Tests 2 failed | 600 passed (602)`: a 5 s time limit and the thinking-time percentile. The two files again on their own: `Tests 101 passed (101)` |
 | 2026-11-30 | The computer's thinking per tick, level 5 against 5, 12 maps, 3e2a843 and this alternately, loaded machine | 99th percentile 27 to 61 ms and 32 to 115 ms; the 115 came as the load rose to 40. No difference beyond the noise shown |
+| 2026-11-30 | Solid bed, foot grip, 5 s cap on one slide: 120 matches of computers a row, 4 slugs each, all weapons, mixed sizes, no mines or barrels, on dca6721 and on this | Slugs drowned: level 1 79% to 57%, level 3 84% to 62%, level 5 84% to 62%. Of those, through a dug bed 26, 33 and 35% to 0. Longest settle 408 ticks at level 3. Sky, spires and archipelago hardly change (level 1: 97, 90 and 87%). Level 1 matches went from 7.0 to 8.8 minutes, level 3 from 2.1 to 2.8 |
+| 2026-11-30 | The bed without the grip, level 3 | 65% drowned against 62% with it: the grip's share is within noise. A grip that took 2 px a tick off every throw was dropped, as a slug fell back into its own crater |
+| 2026-11-30 | Reversed on purpose: the rim shove of a standing slug (a743795) | A push of 2 px a tick or less no longer moves a slug that is standing or sliding; its three tests were rewritten |
+| 2026-11-30 | Maps before and after, 12 maps × 7 seeds | Ground identical, hash 210457868 |
+| 2026-11-30 | Mutations on bed, grip and slide cap (17), on a copy, green control first | 17 of 17 failed a test, control `Tests 14 passed (14)`. An earlier run had a red control and, stopped halfway, left a mutation in the source; the source was restored from the benched copy and the suite run again |
+| 2026-11-30 | slugsReplay: seed 2 to 6 for the person's turns, seeds 1 to 16 played | No replay differed from its match. On seed 2 the person now drowns without firing, so there is no shot to show. Five mutations of slugsReplay each failed a test, control `Tests 10 passed (10)` |
+| 2026-11-30 | tsc, eslint, build, full suite with placeholder Firebase values and a 120 s default test timeout | Each exit 0; `Test Files 114 passed (114)`, `Tests 3734 passed (3734)` |
 
 ## Next task
 
