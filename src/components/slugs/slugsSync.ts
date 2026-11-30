@@ -61,6 +61,7 @@ export const KNOBS = {
   placing: [0, 1],
   map: [RANDOM_MAP, ...MAP_DESIGN_IDS.map((_, i) => i)],
   crates: [0, 1],
+  sizes: [0, 1, 2, 3],
 } as const satisfies Record<string, readonly number[]>;
 
 export type Knob = keyof typeof KNOBS;
@@ -68,6 +69,7 @@ export type Settings = Record<Knob, number>;
 
 const WEAPON_SETS: readonly SlugsOptions['weapons'][] = ['classic', 'all'];
 const PLACINGS: readonly SlugsOptions['placing'][] = ['auto', 'players'];
+const SIZES: readonly SlugsOptions['sizes'][] = ['same', 'mixed', 'small', 'large'];
 
 /**
  * What a room's empty `set` stands for. A room made now does not start from
@@ -89,6 +91,7 @@ export const DEFAULT_SETTINGS: Settings = {
   map: MAP_DESIGN_IDS.indexOf(DEFAULT_OPTIONS.map),
   // Rooms from before crates had none. A room with them on says so, and a client without crates refuses it.
   crates: 0,
+  sizes: SIZES.indexOf(DEFAULT_OPTIONS.sizes),
 };
 
 /** `key=value;...` for the settings that differ from the default, which is the shape the rules hold `m/set` to. */
@@ -176,6 +179,7 @@ export function optionsOf(settings: Settings, seed: number): SlugsOptions {
     placing: PLACINGS[settings.placing],
     map: mapOf(settings, seed),
     crates: settings.crates === 1,
+    sizes: SIZES[settings.sizes],
   };
 }
 
@@ -183,7 +187,7 @@ export const themeOf = (settings: Settings, seed: number): ThemeId =>
   settings.ground === MAP_GROUND ? MAP_DESIGNS[mapOf(settings, seed)].theme : THEME_IDS[settings.ground];
 
 /** The options a room's knobs can carry; the rest are the rules' own online. */
-type KnobOptions = Pick<SlugsOptions, 'turnSeconds' | 'startHp' | 'windScale' | 'mines' | 'barrels' | 'weapons' | 'roundMinutes' | 'placing' | 'crates'>;
+type KnobOptions = Pick<SlugsOptions, 'turnSeconds' | 'startHp' | 'windScale' | 'mines' | 'barrels' | 'weapons' | 'roundMinutes' | 'placing' | 'crates' | 'sizes'>;
 
 /**
  * A match setup in the local setup screen's terms. A room a person makes
@@ -214,6 +218,7 @@ export function settingsOf(choices: MatchChoices): Settings {
     placing: PLACINGS.indexOf(o.placing),
     map: choices.map === 'random' ? RANDOM_MAP : MAP_DESIGN_IDS.indexOf(choices.map),
     crates: o.crates ? 1 : 0,
+    sizes: SIZES.indexOf(o.sizes),
   };
   const settings = { ...DEFAULT_SETTINGS };
   for (const knob of Object.keys(KNOBS) as Knob[]) {
@@ -240,6 +245,7 @@ export function choicesOf(settings: Settings): MatchChoices {
       roundMinutes: settings.roundMinutes,
       placing: PLACINGS[settings.placing],
       crates: settings.crates === 1,
+      sizes: SIZES[settings.sizes],
     },
   };
 }

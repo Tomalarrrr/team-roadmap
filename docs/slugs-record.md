@@ -102,6 +102,11 @@ open, not across it.
 | 2026-11-27 | A cut cable's fall is drawn, not ruled: a 6 px link chain stepped at the rules' gravity, 40 constraint passes | At 10 passes a 280 px cable stretched 6% as it hung, visibly too long; 40 keeps it within 2% |
 | 2026-11-27 | Armed mines flash a red lamp, not only tripped ones | TPS: "mines need red flashing lights so i can see them" |
 | 2026-11-27 | A room carries the rules it is played by (`rules=N` in `m/set`), and a client plays only a room carrying its own | Room 8WBG split: a tab open since before the 13:56 deploy ended game 1 at tick 25078 with b the winner, while the other tab, on the new rules, began a's turn with a's team alive. N is a hash of the minified online driver and all it imports (vite.config.ts `slugsRules`), so a comment leaves it alone and any rule change moves it. The host's lobby moves a room onto its own number; a guest on another number cannot be ready. Clients from before the gate refuse stamped rooms as a newer version |
+| 2026-11-30 | Three slug sizes (small, regular, large), a setup knob; new setups start on Mixed, rooms with no knob stay on one size | TPS: "different sized worms some faster than others or jump higher". Two a team get one small and one large, so no team's mix is better |
+| 2026-11-30 | Sticky grenade, puffball, salt bag, hailstorm: from the start with the All 32 set, from crates in Classic | TPS: more weapons, sticky grenades. Classic stays the set players know |
+| 2026-11-30 | No more weapons without a wider input code | An input names its weapon in one base-36 digit and all 36 are now taken |
+| 2026-11-30 | The computer does not salt a slug already salted | The second bag does nothing |
+| 2026-11-30 | New setups start on All 32, and a setup saved before sizes is moved to it once; DEFAULT_OPTIONS and rooms with no knob stay on Classic | TPS: "start on All 32". Every browser that has opened Slugs holds a saved Classic, so the default alone would reach nobody who plays |
 
 Fall damage by drop, before and after: 150 px 2 to 3, 200 px 5 to 10, 300 px 12 to 23,
 400 px 17 to 33, 600 px 25 to 50, at the speed cap 67 to 134.
@@ -261,8 +266,13 @@ mechanic is worth having it gets an original name and look (seedpod, jar, snail,
 | 2026-11-27 | Mutations on the rest rules: placement anywhere; no went-nowhere rest for mines, for shots; heights alone decide steep for shots; no corner for wedged mines, for wedged shots; corner without being wedged for mines, for shots | Each failed its test. Mine rollsOn was tried and dropped, as no scene needed it |
 | 2026-11-30 | Dead connections: Vercel log of room 9NEB over 22 min | No refused writes; one player's writes missing nine times, 23.3 to 24.2 s each, a dead connection the browser kept. Reads and writes now race a second connection; not yet seen in a real two-player match |
 | 2026-11-30 | Mutations on the second connection and its timings (20) | 17 failed a test. Open: rejecting on the first lane's failure, the quiet test's clock, QUIET_WAITED_MS halved |
-| 2026-11-30 | slugsBarrels, slugsStrikePlace (new) | `Tests 14 passed (14)`; `Tests 10 passed (10)`; 17 and 14 mutations, each failed a test |
+| 2026-11-30 | slugsBarrels, slugsStrikePlace (new) | `Tests 14 passed (14)`; `Tests 10 passed (10)`. 3e2a843 recorded 17 and 14 mutations each failing a test: wrong, see below |
 | 2026-11-30 | Level 1's damage as a share of level 5's, six seeds × 12 maps | Live rules 0.31 to 0.42, these 0.19 to 0.52; level 5 won 11 or 12 of 12. Its test now pools two seeds |
+| 2026-11-30 | The barrel and strike mutations again, with a runner that must first pass unmutated | The old runner's copy lacked `tsconfig.api.json`, so every run failed whatever was mutated. Really 23 of 31 failed a test, 7 survived (slope beside a barrel ×3, stepping down onto one, the jetpack on one, the column clicked, spacing on crowded land) and 1 had never matched the code. Tests added for the 7, the pattern corrected: 31 of 31, `Tests 19 passed (19)` and `Tests 18 passed (18)` |
+| 2026-11-30 | Mutations on the new weapons and sizes (51), same runner | First 44 of 48; after tests for the gaps 51 of 51, control `Tests 43 passed (43)` |
+| 2026-11-30 | Local match in Chrome, desktop and 375 px | Sizes 80, 100 and 130 health; sticky on a slope 34 damage; puffball threw a slug and a crate; salt label; hail 100 to 71. No console errors |
+| 2026-11-30 | All slug files before release, on a machine loaded 22 to 35 by other work | `Tests 2 failed | 600 passed (602)`: a 5 s time limit and the thinking-time percentile. The two files again on their own: `Tests 101 passed (101)` |
+| 2026-11-30 | The computer's thinking per tick, level 5 against 5, 12 maps, 3e2a843 and this alternately, loaded machine | 99th percentile 27 to 61 ms and 32 to 115 ms; the 115 came as the load rose to 40. No difference beyond the noise shown |
 
 ## Next task
 

@@ -10,7 +10,7 @@
 
 import * as Phaser from 'phaser';
 import {
-  BOOST, CHARGE_TICKS, GIRDER_HALF, GIRDER_REACH, H, KEY, ONE, SLUG_HALF_H, TEAM_COLORS, TICK_MS, W, WEAPON, cosDeg, crateKind, placeSpot, px,
+  BOOST, CHARGE_TICKS, GIRDER_HALF, GIRDER_REACH, H, HAIL_GAP, HAIL_STONES, HAIL_STRAY, KEY, ONE, SLUG_HALF_H, TEAM_COLORS, TICK_MS, W, WEAPON, cosDeg, crateKind, placeSpot, px,
   shotEnd, shotRange, sinDeg, solidAt,
 } from '../../slugsGameLogic';
 import type { Act, Input, Slug, SlugEvent, SlugsState } from '../../slugsGameLogic';
@@ -22,7 +22,7 @@ import {
 import type { SlugPose } from './slugArt';
 import { drawWaterInto, skyDrift, waterLook } from './slugBackdrop';
 import type { WaterLook } from './slugBackdrop';
-import { SlugFx, groundTilt, leanedPicture, prefersReducedMotion } from './slugFx';
+import { SlugFx, buildScale, groundTilt, leanedPicture, prefersReducedMotion } from './slugFx';
 import { LandLayer } from './slugLand';
 import { REPLAY_RATE, noteFrame, planReplay, startLog, stepReplay } from './slugsReplay';
 import type { Replay, TurnLog } from './slugsReplay';
@@ -1002,7 +1002,7 @@ class SlugsScene extends Phaser.Scene {
     return {
       facing: view.facing, aim: slug.aim, t: now, anim, crawl: slug.walk,
       weapon: holds ? s.weapon : undefined,
-      band: TEAM_COLORS[team], hat: TEAM_HATS[team % TEAM_HATS.length],
+      band: TEAM_COLORS[team], hat: TEAM_HATS[team % TEAM_HATS.length], salted: slug.salted,
     };
   }
 
@@ -1012,13 +1012,16 @@ class SlugsScene extends Phaser.Scene {
   }
 
   /** `thrust` is the jetpack's burning thrusters, as the rules' KEY bits. */
-  private paintSlug(tex: Phaser.Textures.CanvasTexture, pose: SlugPose, res: number, grave = false, gear: Gear = 'none', thrust = 0) {
+  private paintSlug(tex: Phaser.Textures.CanvasTexture, pose: SlugPose, res: number, scale: number, grave = false, gear: Gear = 'none', thrust = 0) {
     const ctx = tex.context;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, tex.width, tex.height);
     ctx.setTransform(res, 0, 0, res, (CELL / 2) * res, FEET * res);
     if (grave) drawGravestone(ctx);
     else {
+      ctx.translate(0, SLUG_HALF_H);
+      ctx.scale(scale, scale);
+      ctx.translate(0, -SLUG_HALF_H);
       // The canopy's lines go behind the body; the jetpack straps go over it.
       if (gear === 'chute') drawParachute(ctx, pose.t);
       drawSlug(ctx, pose);
@@ -1136,6 +1139,7 @@ class SlugsScene extends Phaser.Scene {
       // Eased over about a tenth of a second, so crawling over bumps rolls rather than twitches.
       view.tilt += (lean - view.tilt) * (1 - Math.exp(-dt / 110));
       const pose = this.poseOf(slug, now, view);
+      const size = buildScale(slug.build);
       const pic = leanedPicture(slug, view.tilt);
       pic.x += view.drawX - x;
       pic.y += view.drawY - y;
@@ -1146,11 +1150,11 @@ class SlugsScene extends Phaser.Scene {
       const beat = Math.floor(now / (lively ? 16 : 90));
       const gear: Gear = slug.mode === 'chute' ? 'chute' : slug.mode === 'jet' ? 'jet' : 'none';
       const thrust = gear === 'jet' ? slug.thrust ?? 0 : 0;
-      const sig = `${pose.anim}|${pose.facing}|${pose.aim}|${pose.crawl}|${pose.weapon}|${gear}|${thrust}|${beat}`;
+      const sig = `${pose.anim}|${pose.facing}|${pose.aim}|${pose.crawl}|${pose.weapon}|${pose.salted}|${gear}|${thrust}|${beat}`;
       if (sig !== view.drawn) {
         view.drawn = sig;
         // Each slug runs its own clock for breathing and blinking, so a row of them never blinks in step.
-        this.paintSlug(view.tex, { ...pose, t: beat * (lively ? 16 : 90) + slug.id * 1291 }, res, false, gear, thrust);
+        this.paintSlug(view.tex, { ...pose, t: beat * (lively ? 16 : 90) + slug.id * 1291 }, res, size, false, gear, thrust);
       }
       const sq = view.squash * Math.max(0, 1 - (now - view.squashAt) / SQUASH_MS);
       const narrow = turning < 1 ? Math.max(0.2, Math.abs(1 - 2 * turning)) : 1;
@@ -1161,14 +1165,14 @@ class SlugsScene extends Phaser.Scene {
         .setRotation(view.tilt)
         .setDisplaySize(CELL * (1 + sq * 0.6) * narrow, TALL * (1 - sq));
       // On a jetpack the health line gives way to the fuel left, counted down from 30 as Worms does.
-      const second = slug.mode === 'jet' && slug.id === s.active ? `Fuel ${Math.ceil(s.jetFuel / 50)}` : Math.max(0, slug.shown);
+      const second = slug.mode === 'jet' && slug.id === s.active ? `Fuel ${Math.ceil(s.jetFuel / 50)}` : `${Math.max(0, slug.shown)}${slug.salted ? ', salted' : ''}`;
       const text = `${slug.name}${small ? ' ' : '\n'}${second}`;
       if (text !== view.labelText) {
         view.labelText = text;
         view.label.setText(text);
       }
       // The label rests on the head, or on the canopy's top (27 px up) while a parachute is open, not across it.
-      const at = this.toScreen(view.drawX, view.drawY - (slug.mode === 'chute' ? 28 : 13));
+      const at = this.toScreen(view.drawX, view.drawY - (slug.mode === 'chute' ? 36 : 21) * size + SLUG_HALF_H);
       // A slug on screen keeps its whole label on screen and above the team bars, even at the very edge or behind
       // them. One off screen takes its label with it, rather than piling labels up along the border.
       const half = view.label.width / 2;
@@ -1205,7 +1209,7 @@ class SlugsScene extends Phaser.Scene {
   private grave(slug: Slug) {
     const res = this.wantedRes();
     const tex = this.newSlugTexture(res);
-    this.paintSlug(tex, { facing: 1, aim: 0, t: 0, anim: 'dead', crawl: 0 }, res, true);
+    this.paintSlug(tex, { facing: 1, aim: 0, t: 0, anim: 'dead', crawl: 0 }, res, 1, true);
     const img = this.slugImage(px(slug.x), px(slug.y), tex, 20);
     this.graves.push({ x: px(slug.x), y: px(slug.y), vy: 0, img, tex });
   }
@@ -1247,7 +1251,7 @@ class SlugsScene extends Phaser.Scene {
     const pose: SlugPose = {
       facing: slug.facing, aim: 0, t: now, anim: 'drown', crawl: 0, band: TEAM_COLORS[team], hat: TEAM_HATS[team % TEAM_HATS.length],
     };
-    this.paintSlug(tex, pose, res);
+    this.paintSlug(tex, pose, res, buildScale(slug.build));
     const img = this.slugImage(px(slug.x), px(slug.y), tex, 30);
     this.sinking.push({ x: px(slug.x), y: px(slug.y), born: now, img, tex, pose });
   }
@@ -1383,7 +1387,7 @@ class SlugsScene extends Phaser.Scene {
       const glided = this.projGlide.get(p.id);
       const x = glided ? glided.drawX : p.x / ONE;
       const y = glided ? glided.drawY : p.y / ONE;
-      view.img.setVisible(true).setPosition(x, y).setDisplaySize(24, 24).setRotation(projectileSpin(p.kind, angle, now));
+      view.img.setVisible(true).setPosition(x, y).setDisplaySize(24, 24).setRotation(p.stuck ? 0 : projectileSpin(p.kind, angle, now));
       // A fuse is shown in whole seconds, the way it was set.
       if (p.fuse > 0) {
         const at = this.toScreen(x, y - 9);
@@ -1403,7 +1407,7 @@ class SlugsScene extends Phaser.Scene {
     if (s.phase === 'place') {
       const at = this.pointer && this.hooks.driver.mine.includes(s.activeTeam) && this.toWorld(this.pointer.x, this.pointer.y);
       const spot = at && placeSpot(s, Math.round(at.x), Math.round(at.y));
-      if (spot) this.placeGhost(g, spot.x, spot.y, colour);
+      if (spot) this.placeGhost(g, spot.x, spot.y, buildScale(slug.build), colour);
       return;
     }
     const x = px(slug.x);
@@ -1459,7 +1463,10 @@ class SlugsScene extends Phaser.Scene {
     if ((use === 'target' || (use === 'mark' && !s.mark)) && this.pointer && mine) {
       const w = this.toWorld(this.pointer.x, this.pointer.y);
       if (s.weapon === 'girder') this.girderGhost(g, x, y, w.x, w.y, s.girderRot);
-      else this.crosshair(g, w.x, w.y, colour);
+      else {
+        this.crosshair(g, w.x, w.y, colour);
+        if (s.weapon === 'hail') this.hailSpan(g, w.x, w.y, colour);
+      }
     }
   }
 
@@ -1501,15 +1508,25 @@ class SlugsScene extends Phaser.Scene {
   }
 
   /** Where a click would put the slug being placed: its outline on the ground there, pointed out from above. */
-  private placeGhost(g: Phaser.GameObjects.Graphics, x: number, y: number, colour: number) {
+  private placeGhost(g: Phaser.GameObjects.Graphics, x: number, y: number, k: number, colour: number) {
     for (const [width, c] of [[3, 0x111111], [1.4, colour]] as const) {
       g.lineStyle(width, c, 1);
-      g.strokeEllipse(x, y, 12, 17);
+      g.strokeEllipse(x, y + SLUG_HALF_H * (1 - k), 12 * k, 17 * k);
     }
+    const top = y + SLUG_HALF_H - 16 * k;
     g.fillStyle(0x111111, 0.9);
-    g.fillTriangle(x - 6, y - 22, x + 6, y - 22, x, y - 13);
+    g.fillTriangle(x - 6, top - 14, x + 6, top - 14, x, top - 5);
     g.fillStyle(colour, 1);
-    g.fillTriangle(x - 4.5, y - 21, x + 4.5, y - 21, x, y - 14.5);
+    g.fillTriangle(x - 4.5, top - 13, x + 4.5, top - 13, x, top - 6.5);
+  }
+
+  /** Where the outermost stones of a hailstorm can come down, marked either side of the point picked. */
+  private hailSpan(g: Phaser.GameObjects.Graphics, x: number, y: number, colour: number) {
+    const half = ((HAIL_STONES - 1) * HAIL_GAP) / 2 + HAIL_STRAY;
+    for (const [width, c] of [[3, 0x111111], [1.4, colour]] as const) {
+      g.lineStyle(width, c, 1);
+      for (const at of [x - half, x + half]) g.lineBetween(at, y - 6, at, y + 6);
+    }
   }
 
   private crosshair(g: Phaser.GameObjects.Graphics, x: number, y: number, colour: number) {

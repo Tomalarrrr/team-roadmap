@@ -353,6 +353,7 @@ function recorder(): { ctx: CanvasRenderingContext2D; log: string[] } {
 const PROJ_KINDS: Record<ProjKind, true> = {
   shell: true, grenade: true, cluster: true, bit: true, dynamite: true, missile: true, homing: true,
   mortar: true, pod: true, seed: true, jar: true, borer: true, snail: true, stone: true,
+  sticky: true, puffball: true, salt: true, hailstone: true,
 };
 
 describe('drawProjectile', () => {

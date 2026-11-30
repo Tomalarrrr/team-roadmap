@@ -8,8 +8,8 @@
 // several big blasts at once inside the frame budget.
 
 import type * as Phaser from 'phaser';
-import { KEY, ONE, SLUG_HALF_H, cosDeg, px, sinDeg, solidAt } from '../../slugsGameLogic';
-import type { BoomSource, ObjKind, ProjKind, Slug, SlugEvent, SlugsState, WeaponId } from '../../slugsGameLogic';
+import { BUILD, KEY, ONE, SLUG_HALF_H, cosDeg, px, sinDeg, solidAt } from '../../slugsGameLogic';
+import type { BoomSource, Build, ObjKind, ProjKind, Slug, SlugEvent, SlugsState, WeaponId } from '../../slugsGameLogic';
 import { heldMuzzle, SLUG_COLOURS } from './slugArt';
 import { THEMES } from './slugThemes';
 import type { ThemeId } from './slugThemes';
@@ -43,6 +43,7 @@ export function blastStyle(r: number, source: BlastSource | null): BlastStyle {
       return 'bullet';
     case 'bit':
     case 'mortar':
+    case 'hailstone':
       return 'bomblet';
     case 'dynamite':
     case 'jar':
@@ -524,6 +525,9 @@ export function leanedPicture(slug: Pick<Slug, 'x' | 'y' | 'aim' | 'facing'>, r:
   };
 }
 
+/** How much larger than a regular slug one of this build is drawn, about its foot: as much as its body is taller. */
+export const buildScale = (build: Build) => BUILD[build].halfH / BUILD.regular.halfH;
+
 const FX_TEXTURE = 'slugfx';
 /**
  * Sharpest atlas painted: 768 px square, 2.4 MB. Particles are mostly drawn at or below their
@@ -661,6 +665,12 @@ export class SlugFx {
         if (o) this.ping(px(o.x), px(o.y));
         break;
       }
+      case 'puff':
+        this.puff(e.x, e.y, e.r);
+        break;
+      case 'salt':
+        this.salt(e.x, e.y, e.r);
+        break;
       case 'dud':
         this.dud(e.x, e.y);
         break;
@@ -924,8 +934,10 @@ export class SlugFx {
     const slug = s.slugs[s.active];
     const r = this.host.leanOf(s.active);
     const pic = leanedPicture(slug, r);
-    const m = heldMuzzle(s.weapon, pic.aim, slug.facing);
-    if (!m) return null;
+    const held = heldMuzzle(s.weapon, pic.aim, slug.facing);
+    if (!held) return null;
+    const k = buildScale(slug.build);
+    const m = { x: held.x * k, y: SLUG_HALF_H - (SLUG_HALF_H - held.y) * k };
     return { x: pic.x + m.x * Math.cos(r) - m.y * Math.sin(r), y: pic.y + m.x * Math.sin(r) + m.y * Math.cos(r) };
   }
 
@@ -1104,6 +1116,32 @@ export class SlugFx {
 
   private ping(x: number, y: number) {
     this.spawn('flash', { frame: 'ring', x, y: y - 2, life: 360, s0: 4, s1: 22, rot: 0, a0: 0.9, tint: 0xf05a3a });
+  }
+
+  /** A puffball's spores: a pale ring out to where it reaches, and a soft cloud thrown after it. */
+  private puff(x: number, y: number, r: number) {
+    this.spawn('flash', { frame: 'ring', x, y, life: 260, s0: 10, s1: r * 2, grow: 1, a0: 0.8, a1: 0, rot: 0, tint: 0xf1e6cc });
+    for (let i = 0; i < this.n(18); i++) {
+      const a = Math.random() * Math.PI * 2;
+      const v = rand(0.8, 3) * r;
+      this.spawn('smoke', {
+        frame: 'puff', x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, drag: 4, wind: this.windStep() * 6, life: rand(700, 1500),
+        s0: 4, s1: rand(12, 22), a0: 0.7, a1: 0, hold: 0.2, tint: i % 3 ? 0xd9c79c : 0xf1e6cc, vr: rand(-1, 1),
+      });
+    }
+  }
+
+  /** Salt: grains thrown out to where it reaches, falling and lying a moment. */
+  private salt(x: number, y: number, r: number) {
+    this.spawn('flash', { frame: 'ring', x, y, life: 240, s0: 8, s1: r * 2, grow: 1, a0: 0.7, a1: 0, rot: 0, tint: 0xffffff });
+    for (let i = 0; i < this.n(40); i++) {
+      const a = Math.random() * Math.PI * 2;
+      const v = rand(0.5, 3.4) * r;
+      this.spawn('debris', {
+        frame: pick(CHUNKS), x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 50, g: 520, drag: 1.2, life: rand(900, 1500), s0: rand(1, 1.9),
+        a0: 1, a1: 0, hold: 0.7, vr: rand(-8, 8), tint: 0xffffff, land: true, water: true,
+      });
+    }
   }
 
   private dud(x: number, y: number) {

@@ -200,7 +200,7 @@ const ofKind = <K extends SlugEvent['k']>(events: SlugEvent[], k: K) => events.f
 function proj(s: SlugsState, kind: 'shell' | 'grenade' | 'jar', x: number, y: number, more: Partial<SlugsState['projs'][number]> = {}): SlugsState['projs'][number] {
   return {
     id: s.nextId++, kind, x: x * ONE, y: y * ONE, vx: 0, vy: 0, fuse: -1, bounce: 0, wind: false, damage: 50, crater: 48, bias: 0,
-    owner: 2, free: true, rest: false, age: 0, life: -1, tx: 0, ty: 0, dir: 1, dig: 0, hops: 0, ...more,
+    owner: 2, free: true, rest: false, age: 0, life: -1, tx: 0, ty: 0, dir: 1, dig: 0, hops: 0, stuck: null, on: -1, ...more,
   };
 }
 

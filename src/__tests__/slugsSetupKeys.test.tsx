@@ -41,7 +41,9 @@ beforeEach(() => {
   act(() => root.render(createElement(SlugsGame, { onClose, isSearchOpen: false })));
 });
 
-afterEach(() => {
+afterEach(async () => {
+  // Still loading when the file ends, the engine would be fetched with the mock above already dropped.
+  await vi.dynamicImportSettled();
   act(() => root.unmount());
   host.remove();
   document.removeEventListener('keydown', roadmap);
@@ -73,5 +75,32 @@ describe('keys on the Slugs setup screen', () => {
     press('Escape');
     expect(reached).toEqual(['[', 'Escape']);
     expect(onClose).not.toHaveBeenCalled();
+  });
+});
+
+describe('the weapons setup starts on', () => {
+  /** The setup as it is saved once the screen has opened on `saved`. */
+  const opened = async (saved?: { options: Record<string, unknown> }) => {
+    await vi.dynamicImportSettled();
+    act(() => root.unmount());
+    if (saved) localStorage.setItem('slugs-setup', JSON.stringify(saved));
+    else localStorage.removeItem('slugs-setup');
+    root = createRoot(host);
+    act(() => root.render(createElement(SlugsGame, { onClose, isSearchOpen: false })));
+    return JSON.parse(localStorage.getItem('slugs-setup')!).options;
+  };
+
+  afterEach(() => localStorage.removeItem('slugs-setup'));
+
+  it('are all of them for a first game', async () => {
+    expect(await opened()).toMatchObject({ weapons: 'all', sizes: 'mixed' });
+  });
+
+  it('are all of them for a setup saved before sizes, which keeps the rest', async () => {
+    expect(await opened({ options: { weapons: 'classic', startHp: 150 } })).toMatchObject({ weapons: 'all', startHp: 150, sizes: 'mixed' });
+  });
+
+  it('are the classic ones where they were chosen since', async () => {
+    expect(await opened({ options: { weapons: 'classic', sizes: 'same' } })).toMatchObject({ weapons: 'classic', sizes: 'same' });
   });
 });

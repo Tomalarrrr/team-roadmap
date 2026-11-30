@@ -80,9 +80,10 @@ const KNOB_NAME: Record<Knob, string> = {
   placing: 'Placing',
   map: 'Map',
   crates: 'Crates',
+  sizes: 'Sizes',
 };
 
-const ADVANCED: Knob[] = ['perTeam', 'map', 'ground', 'turnSeconds', 'weapons', 'startHp', 'windScale', 'mines', 'barrels', 'roundMinutes', 'placing', 'crates'];
+const ADVANCED: Knob[] = ['perTeam', 'sizes', 'map', 'ground', 'turnSeconds', 'weapons', 'startHp', 'windScale', 'mines', 'barrels', 'roundMinutes', 'placing', 'crates'];
 
 const LEVEL_NAME = ['', 'Easy', 'Fair', 'Good', 'Hard', 'Best'];
 
@@ -106,6 +107,8 @@ function choiceName(knob: Knob, value: number): string {
       return value === 0 ? 'Automatic' : 'Players';
     case 'crates':
       return value === 0 ? 'Off' : 'On';
+    case 'sizes':
+      return ['Regular', 'Mixed', 'Small', 'Large'][value];
     default:
       return String(value);
   }

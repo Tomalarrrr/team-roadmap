@@ -1309,6 +1309,8 @@ export interface SlugPose {
   band?: string;
   /** WeaponId. While set and the slug is idle or aiming, its lower feelers are left for drawHeldWeapon to draw round the grip. */
   weapon?: string;
+  /** Dusted with salt. */
+  salted?: boolean;
 }
 
 /** One natural palette for every slug: teams are told apart by the neck band (SlugPose.band), hat and label. */
@@ -1608,7 +1610,26 @@ export function drawSlug(ctx: CanvasRenderingContext2D, pose: SlugPose): void {
   ctx.lineCap = 'round';
   if (pose.anim === 'fall') drawCurled(ctx, pose, f);
   else drawUpright(ctx, pose, f);
+  if (pose.salted) drawSalting(ctx, pose.anim === 'fall' ? 4.2 : 0);
   ctx.restore();
+}
+
+const GRAINS: readonly (readonly [number, number])[] = [
+  [-2.6, -4.2], [-4.2, -1.8], [-3.0, 0.2], [0.4, -5.4], [1.6, -2.2], [-0.8, -1.6], [3.2, 3.6], [0.2, 4.6], [-3.6, 4.4], [-6.2, 6.8], [2.2, 5.8],
+];
+
+/** Coarse grains over the body, outlined so they show on the pale fringe as on the dark back. `within` pulls them into a curled body's ball. */
+function drawSalting(ctx: CanvasRenderingContext2D, within: number): void {
+  ctx.fillStyle = '#ffffff';
+  ctx.strokeStyle = C.outline;
+  ctx.lineWidth = 0.35;
+  for (const [x, y] of GRAINS) {
+    const k = within ? within / Math.max(within, Math.hypot(x, y)) : 1;
+    ctx.beginPath();
+    ctx.rect(x * k - 0.6, y * k - 0.6, 1.2, 1.2);
+    ctx.fill();
+    ctx.stroke();
+  }
 }
 
 function drawUpright(ctx: CanvasRenderingContext2D, pose: SlugPose, f: Form): void {
@@ -2172,6 +2193,78 @@ function clusterArt(ctx: CanvasRenderingContext2D, x: number): void {
 }
 
 
+/** A grenade in a coat of tar, with gobs of it pulled out to stick by. */
+function stickyArt(ctx: CanvasRenderingContext2D, x: number): void {
+  shape(ctx, '#2f3a38', (p) => {
+    for (let k = 0; k < 7; k++) {
+      const a = (k / 7) * TAU;
+      const next = ((k + 1) / 7) * TAU;
+      if (k === 0) p.moveTo(x + Math.cos(a) * 2.1, Math.sin(a) * 2.1);
+      p.quadraticCurveTo(x + Math.cos((a + next) / 2) * 4.1, Math.sin((a + next) / 2) * 4.1, x + Math.cos(next) * 2.1, Math.sin(next) * 2.1);
+    }
+    p.closePath();
+  }, 0.75);
+  shape(ctx, '#d9903c', (p) => p.arc(x, 0, 1.25, 0, TAU), 0.5);
+  ctx.fillStyle = 'rgba(255,255,255,0.4)';
+  ctx.beginPath();
+  ctx.arc(x - 1.5, -1.4, 0.5, 0, TAU);
+  ctx.fill();
+}
+
+function puffballArt(ctx: CanvasRenderingContext2D, x: number): void {
+  shape(ctx, '#e8dcc0', (p) => {
+    p.moveTo(x - 1.1, 3.4);
+    p.bezierCurveTo(x - 1.2, 2.4, x - 3.3, 2.2, x - 3.3, -0.3);
+    p.bezierCurveTo(x - 3.3, -4.0, x + 3.3, -4.0, x + 3.3, -0.3);
+    p.bezierCurveTo(x + 3.3, 2.2, x + 1.2, 2.4, x + 1.1, 3.4);
+    p.closePath();
+  }, 0.75);
+  ctx.fillStyle = '#b79c70';
+  for (const [dx, dy, r] of [[-1.7, -0.9, 0.4], [1.6, -1.2, 0.45], [0.3, 0.5, 0.4], [-1.5, 1.0, 0.3], [1.9, 0.7, 0.3]] as const) {
+    ctx.beginPath();
+    ctx.arc(x + dx, dy, r, 0, TAU);
+    ctx.fill();
+  }
+  ctx.fillStyle = C.outline;
+  ctx.beginPath();
+  ctx.ellipse(x, -2.7, 0.8, 0.35, 0, 0, TAU);
+  ctx.fill();
+}
+
+function saltArt(ctx: CanvasRenderingContext2D, x: number): void {
+  shape(ctx, '#f2efe6', (p) => {
+    p.moveTo(x - 1.2, -2.2);
+    p.quadraticCurveTo(x - 3.4, 0.4, x - 2.6, 3.4);
+    p.lineTo(x + 2.6, 3.4);
+    p.quadraticCurveTo(x + 3.4, 0.4, x + 1.2, -2.2);
+    p.closePath();
+  }, 0.75);
+  shape(ctx, '#f2efe6', (p) => {
+    p.moveTo(x - 0.9, -2.4);
+    p.lineTo(x - 1.9, -4.0);
+    p.lineTo(x + 1.9, -4.0);
+    p.lineTo(x + 0.9, -2.4);
+    p.closePath();
+  }, 0.6);
+  shape(ctx, '#7d6a4c', (p) => p.roundRect(x - 1.4, -2.7, 2.8, 0.9, 0.3), 0.45);
+  ctx.fillStyle = '#8d8a80';
+  for (const [dx, dy] of [[-0.9, 0.2], [0.8, 0.0], [0, 1.2], [-1.2, 1.9], [1.2, 1.8]] as const) ctx.fillRect(x + dx - 0.3, dy - 0.3, 0.6, 0.6);
+}
+
+function hailstoneArt(ctx: CanvasRenderingContext2D, x: number, y: number, r: number): void {
+  shape(ctx, '#dcebf2', (p) => {
+    p.moveTo(x - r, y - r * 0.1);
+    p.lineTo(x - r * 0.4, y - r);
+    p.lineTo(x + r * 0.6, y - r * 0.8);
+    p.lineTo(x + r, y + r * 0.2);
+    p.lineTo(x + r * 0.3, y + r);
+    p.lineTo(x - r * 0.7, y + r * 0.7);
+    p.closePath();
+  }, 0.6);
+  ctx.fillStyle = 'rgba(255,255,255,0.8)';
+  ctx.fillRect(x - r * 0.45, y - r * 0.5, r * 0.6, r * 0.35);
+}
+
 function dynamiteArt(ctx: CanvasRenderingContext2D, x: number, lit: boolean, t: number): void {
   shape(ctx, '#c7432f', (p) => p.roundRect(x - 1.1, -3.2, 2.2, 6.4, 0.5), 0.7);
   ctx.fillStyle = '#e9d9b8';
@@ -2554,6 +2647,18 @@ const HELD: Record<string, HeldArt> = {
   },
   dynamite: { grips: [1.4, 2.8], girth: 1.1, draw: (ctx) => dynamiteArt(ctx, 2.1, false, 0) },
   airstrike: { grips: [0.4, 2.0], girth: 2.2, draw: (ctx) => radioArt(ctx, '#4f5d47', '#c4473a') },
+  sticky: { grips: [0.4, 1.1], girth: 1.8, draw: (ctx) => stickyArt(ctx, 2.7) },
+  puffball: { grips: [0.8, 3.0], girth: 2.6, draw: (ctx) => puffballArt(ctx, 2.8) },
+  salt: { grips: [0.8, 2.8], girth: 2.4, draw: (ctx) => saltArt(ctx, 2.6) },
+  hail: {
+    grips: [0.4, 2.4],
+    girth: 1.8,
+    draw(ctx) {
+      hailstoneArt(ctx, 1.0, 0.8, 2.2);
+      hailstoneArt(ctx, 3.8, -0.9, 1.7);
+      hailstoneArt(ctx, 0.9, -2.6, 1.2);
+    },
+  },
   millstone: { grips: [0.4, 2.0], girth: 2.2, draw: (ctx) => radioArt(ctx, '#7a6a52', '#e0b23c') },
   teleport: {
     grips: [0.2, 1.8],
@@ -2957,7 +3062,11 @@ export function projectileSpin(kind: string, angleDeg: number, t: number): numbe
     case 'jar': return Math.sin(t / 200) * 0.35;
     case 'stone': return t / 260;
     case 'grenade':
+    case 'sticky':
     case 'cluster': return t / 90;
+    case 'puffball': return Math.sin(t / 260) * 0.3;
+    case 'salt': return t / 150;
+    case 'hailstone': return t / 100;
     case 'bit': return t / 70;
     case 'dynamite': return Math.sin(t / 160) * 0.5;
     default: return 0;
@@ -3039,6 +3148,18 @@ export function drawProjectileBody(ctx: CanvasRenderingContext2D, kind: string, 
       break;
     case 'cluster':
       clusterArt(ctx, 0);
+      break;
+    case 'sticky':
+      stickyArt(ctx, 0);
+      break;
+    case 'puffball':
+      puffballArt(ctx, 0);
+      break;
+    case 'salt':
+      saltArt(ctx, 0);
+      break;
+    case 'hailstone':
+      hailstoneArt(ctx, 0, 0, 2.2);
       break;
     case 'bit':
       shape(ctx, '#5a3a24', (p) => {

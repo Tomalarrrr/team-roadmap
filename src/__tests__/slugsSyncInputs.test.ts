@@ -21,7 +21,7 @@ describe('parseInputs', () => {
   });
 
   it('refuses text that is not inputs', () => {
-    for (const bad of ['0', 'J', '0Q', '0W', '0Wz', '0T12', '123456J', '0j', '0J!', '0J 1J']) expect(parseInputs(bad)).toBeNull();
+    for (const bad of ['0', 'J', '0Q', '0W', '0W~', '0T12', '123456J', '0j', '0J!', '0J 1J']) expect(parseInputs(bad)).toBeNull();
     expect(parseInputs('')).toEqual([]);
   });
 

@@ -216,4 +216,66 @@ describe('a barrel is solid to a slug', () => {
     run(s, 400);
     expect([s.slugs[2].mode, foot(s, 2)]).toEqual(['stand', BARREL_TOP]);
   });
+
+  describe('and the land beside it, a little lower than its top, does not tilt it', () => {
+    /** A slug half on a barrel and half over a shelf 2 px lower: the heights under its two sides read as steep. */
+    const shelf = () => {
+      const s = world();
+      for (let y = BARREL_TOP + 2; y < FLOOR; y++) s.terrain.fill(1, y * W + 807, y * W + 900);
+      barrel(s, 800);
+      stand(s, 2, 806, BARREL_TOP);
+      return s;
+    };
+
+    it('a slide onto it stops rather than being drawn down a hill that is not there', () => {
+      const s = shelf();
+      Object.assign(s.slugs[2], { mode: 'slide', blown: true });
+      run(s, 1);
+      expect([s.slugs[2].mode, s.slugs[2].x, foot(s, 2)]).toEqual(['stand', 806 * ONE, BARREL_TOP]);
+    });
+
+    it('a slug thrown straight down on it stops there, and never slides', () => {
+      const s = shelf();
+      Object.assign(s.slugs[2], { y: s.slugs[2].y - ONE, vy: ONE / 2, mode: 'air', blown: true });
+      const modes = new Set<string>();
+      for (let i = 0; i < 60; i++) {
+        run(s, 1);
+        modes.add(s.slugs[2].mode);
+      }
+      expect([...modes]).toEqual(['air', 'stand']);
+      expect(s.slugs[2].x).toBe(806 * ONE);
+    });
+
+    it('a slug thrown hard down on it comes straight back up', () => {
+      const s = shelf();
+      Object.assign(s.slugs[2], { y: s.slugs[2].y - 20 * ONE, vy: 8 * ONE, mode: 'air', blown: true });
+      for (let i = 0; i < 20 && s.slugs[2].vy > 0; i++) run(s, 1);
+      expect(s.slugs[2].vy).toBeLessThan(-ONE);
+      expect(s.slugs[2].vx).toBe(0);
+    });
+  });
+
+  it('a walk off a ledge a little higher steps down onto it', () => {
+    const s = world();
+    for (let y = BARREL_TOP - 4; y < FLOOR; y++) s.terrain.fill(1, y * W + 280, y * W + 334);
+    barrel(s, 340);
+    stand(s, 0, 320, BARREL_TOP - 4);
+    const modes = new Set<string>();
+    for (let i = 0; i < 100 && px(s.slugs[0].x) < 342; i++) {
+      run(s, 1, KEY.right);
+      modes.add(s.slugs[0].mode);
+    }
+    expect(px(s.slugs[0].x)).toBeGreaterThanOrEqual(342);
+    expect([foot(s), ...modes]).toEqual([BARREL_TOP, 'stand']);
+  });
+
+  it('a jetpack switched on while standing on it stays on', () => {
+    const s = world();
+    barrel(s, 300);
+    stand(s, 0, 300, BARREL_TOP);
+    act(s, { t: 'weapon', w: 'jetpack' });
+    run(s, 1, KEY.fire);
+    run(s, 10);
+    expect([s.slugs[0].mode, foot(s)]).toEqual(['jet', BARREL_TOP]);
+  });
 });

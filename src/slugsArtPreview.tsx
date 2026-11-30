@@ -25,7 +25,7 @@ import {
 import { THEME_IDS, THEMES, type ThemeId } from './components/slugs/slugThemes';
 
 const ANIMS: SlugAnim[] = ['idle', 'aim', 'crawl', 'jump', 'fall', 'hurt', 'win', 'dead', 'drown'];
-const PROJECTILES = ['shell', 'missile', 'homing', 'borer', 'mortar', 'grenade', 'cluster', 'bit', 'pod', 'seed', 'jar', 'dynamite', 'snail', 'stone', 'mine', 'barrel', 'something-new'];
+const PROJECTILES = ['shell', 'missile', 'homing', 'borer', 'mortar', 'grenade', 'cluster', 'bit', 'pod', 'seed', 'jar', 'dynamite', 'snail', 'stone', 'mine', 'barrel', 'sticky', 'puffball', 'salt', 'hailstone', 'something-new'];
 
 const root = document.getElementById('root')!;
 root.style.cssText = 'padding:16px;font:13px system-ui,sans-serif;color:#222;background:#f3f1ec;min-height:100vh';

@@ -88,6 +88,11 @@ describe('a slug placed by a click', () => {
     expect(placeSpot(s, 900, 340)).toBeNull();
   });
 
+  it('keeps the column clicked when it has room, though there is nearer room beside it', () => {
+    const s = placing((t) => block(t, 800, 360, 1000, FLOOR));
+    expect(placeSpot(s, 806, 370)).toEqual({ x: 806, y: 360 - SLUG_HALF_H });
+  });
+
   it('is refused over water', () => {
     const s = placing((t) => block(t, 600, FLOOR, 700, H, 0));
     expect(placeSpot(s, 650, 380)).toBeNull();
@@ -106,6 +111,14 @@ describe('mines and barrels', () => {
       laid += s.objs.length;
     }
     expect(laid).toBeGreaterThan(MAP_DESIGN_IDS.length * 8);
+  }, 60_000);
+
+  it('are left out rather than laid on top of each other where the land is crowded', () => {
+    const teams = ['A', 'B', 'C', 'D'].map((name) => ({ name, control: 'human' as const }));
+    const s = newGame(1, teams, 4, { map: 'classic', mines: 20, barrels: 12 });
+    const gaps = s.objs.flatMap((o, i) => s.objs.slice(0, i).map((p) => Math.abs(px(p.x) - px(o.x)) + Math.abs(px(p.y) - px(o.y))));
+    expect(s.objs.length).toBeGreaterThanOrEqual(10);
+    expect(Math.min(...gaps)).toBeGreaterThanOrEqual(28);
   });
 
   it('a mine dropped lands a step ahead, not under the slug', () => {

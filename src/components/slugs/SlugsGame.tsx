@@ -4,7 +4,7 @@
 
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  BOOST, CRATE_HEALTH, DEFAULT_OPTIONS, KEY, TEAM_COLORS, WEAPON, WEAPONS, WIND_MOST, canPickWeapon, isComputer, secondsLeft, teamHealth,
+  BOOST, BUILD, CRATE_HEALTH, DEFAULT_OPTIONS, KEY, TEAM_COLORS, WEAPON, WEAPONS, WIND_MOST, canPickWeapon, isComputer, secondsLeft, teamHealth, buildHp,
 } from '../../slugsGameLogic';
 import type { Act, BoostId, Control, Input, SlugsOptions, SlugsState, TeamSetup, WeaponCategory, WeaponId } from '../../slugsGameLogic';
 import { buildMap, MAP_DESIGN_IDS, MAP_DESIGNS } from '../../slugsMaps';
@@ -14,6 +14,7 @@ import { localDriver } from './localDriver';
 import { ICON_PX, iconOf, paintMapThumb, PORTRAIT_PX, portraitOf, THUMB_H, THUMB_W } from './menuArt';
 import type { OnlineDriver, OnlineStatus } from './onlineDriver';
 import { THEMES, THEME_IDS } from './slugThemes';
+import { tallyEvents, type Tally } from './slugsTally';
 import type { ThemeId } from './slugThemes';
 import type { LobbyInfo } from './SlugsLobby';
 import type { MatchChoices } from './slugsSync';
@@ -159,7 +160,7 @@ export function hudOf(state: SlugsState, mine: readonly number[]): Hud {
   return {
     teams: state.teams.map((t) => ({ name: t.name, colour: TEAM_COLORS[t.color], hp: teamHealth(state, t), out: t.out })),
     // Health crates can take a team past where it started, and a bar clipped at full would hide its losses.
-    most: Math.max(Math.max(...state.teams.map((t) => t.slugs.length)) * state.opts.startHp, ...state.teams.map((t) => teamHealth(state, t))),
+    most: Math.max(...state.teams.map((t) => t.slugs.reduce((sum, id) => sum + buildHp(state.opts.startHp, state.slugs[id].build), 0)), ...state.teams.map((t) => teamHealth(state, t))),
     clock: timed ? secondsLeft(state) : null,
     wind: Math.sign(state.wind) * Math.round((Math.abs(state.wind) * state.opts.windScale) / 100),
     windMost: Math.round((WIND_MOST * state.opts.windScale) / 100),
@@ -171,7 +172,7 @@ export function hudOf(state: SlugsState, mine: readonly number[]): Hud {
     weapon: state.weapon,
     ammo: team.ammo[state.weapon],
     fuse: spec.fuse ? state.fuse : null,
-    bounce: spec.fuse && spec.use === 'charge' ? (state.bounceHigh ? 'high' : 'low') : null,
+    bounce: spec.fuse && spec.use === 'charge' && state.weapon !== 'sticky' ? (state.bounceHigh ? 'high' : 'low') : null,
     aim: spec.aims && slug ? slug.aim : null,
     girder: state.weapon === 'girder' ? state.girderRot : null,
     marked: spec.use === 'mark' ? state.mark !== null : null,
@@ -209,28 +210,10 @@ function sameShape(prev: Hud | null, next: Hud): Hud {
   return { ...next, teams, stock };
 }
 
-// --- The match's tally, for the end card ---
-
-interface Tally {
-  shots: number[];
-  dealt: number[];
-  /** False when this screen joined a match already under way (a reload), so its count would be short. */
-  whole: boolean;
-  /** The team playing, followed through 'turn' events so a hit is credited to the team whose turn it was. */
-  playing: number;
-}
+// --- The end card ---
 
 /** Ticks into a match before which a screen's first frame still counts as seeing it from the start. */
 const TALLY_FROM_TICK = 5;
-
-function tallyEvents(tally: Tally, state: SlugsState) {
-  for (const e of state.events) {
-    if (e.k === 'turn') tally.playing = state.slugs[e.id].team;
-    else if (e.k === 'fire') tally.shots[tally.playing]++;
-    // A fall's damage arrives as a 'hurt' as well, so only those are counted.
-    else if (e.k === 'hurt' && state.slugs[e.id].team !== tally.playing) tally.dealt[tally.playing] += e.dmg;
-  }
-}
 
 interface Summary {
   name: string;
@@ -1061,7 +1044,20 @@ const OFFERED = {
   waterRise: [10, 20, 40],
   placing: ['auto', 'players'],
   crates: [true, false],
+  sizes: ['same', 'mixed', 'small', 'large'],
 } as const satisfies Record<keyof Settings['options'], readonly (string | number | boolean)[]>;
+
+const SIZE_NAME: Record<SlugsOptions['sizes'], string> = { same: 'Regular', mixed: 'Mixed', small: 'Small', large: 'Large' };
+
+function sizesHint(sizes: SlugsOptions['sizes'], startHp: number, perTeam: number): string | undefined {
+  if (sizes === 'same') return undefined;
+  if (sizes === 'mixed' && perTeam === 1) return 'With one slug each, everyone’s is regular.';
+  const small = `Small: ${buildHp(startHp, 'small')} health, walks ${BUILD.small.walk - 100}% faster, jumps higher, is thrown further and is harder to hit.`;
+  const large = `Large: ${buildHp(startHp, 'large')} health, walks ${100 - BUILD.large.walk}% slower, jumps lower, is thrown less far and is easier to hit.`;
+  if (sizes === 'small') return small;
+  if (sizes === 'large') return large;
+  return `${small} ${large}${perTeam > 2 ? ` Regular: ${startHp} health.` : ''}`;
+}
 
 const WIND_NAME: Record<number, string> = { 0: 'None', 50: 'Half', 100: 'Normal', 150: 'Strong' };
 
@@ -1177,6 +1173,13 @@ function Setup({
                 value={settings.perTeam}
                 choices={PER_TEAM.map((n) => [n, String(n)] as const)}
                 onPick={(perTeam) => set({ perTeam })}
+              />
+              <Choice
+                label="Sizes"
+                value={o.sizes}
+                choices={OFFERED.sizes.map((z) => [z, SIZE_NAME[z]] as const)}
+                onPick={(sizes) => opt({ sizes })}
+                hint={sizesHint(o.sizes, o.startHp, settings.perTeam)}
               />
               <Choice
                 label="Placing"
@@ -1311,7 +1314,7 @@ const FIRST_SETUP: Settings = {
   map: 'random',
   ground: 'map',
   options: {
-    weapons: DEFAULT_OPTIONS.weapons,
+    weapons: 'all',
     turnSeconds: DEFAULT_OPTIONS.turnSeconds,
     startHp: DEFAULT_OPTIONS.startHp,
     windScale: DEFAULT_OPTIONS.windScale,
@@ -1321,6 +1324,7 @@ const FIRST_SETUP: Settings = {
     waterRise: DEFAULT_OPTIONS.waterRise,
     placing: DEFAULT_OPTIONS.placing,
     crates: DEFAULT_OPTIONS.crates,
+    sizes: 'mixed',
   },
 };
 
@@ -1330,7 +1334,8 @@ const isIn = <T,>(list: readonly T[], v: unknown): v is T => list.includes(v as 
  * The saved setup, each part checked against what the setup offers; a part
  * that fails keeps the first setup's. A setup saved before Random held its map
  * in `options.map` and its ground in `theme`; those are left behind, since
- * nearly every one was the old default rather than a choice.
+ * nearly every one was the old default rather than a choice. The weapons of
+ * one saved before sizes are left behind for the same reason.
  */
 function recallSetup(): Settings {
   let raw: string | null;
@@ -1355,6 +1360,7 @@ function recallSetup(): Settings {
     const v = options[key];
     if (isIn<string | number | boolean>(OFFERED[key], v)) Object.assign(kept, { [key]: v });
   }
+  if (options.sizes === undefined) kept.weapons = FIRST_SETUP.options.weapons;
   const namesOk = Array.isArray(names) && names.length >= 2 && names.length <= MOST_TEAMS
     && names.every((n) => typeof n === 'string' && n.length <= 16);
   return {

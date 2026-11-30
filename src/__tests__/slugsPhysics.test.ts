@@ -65,7 +65,7 @@ function run(s: SlugsState, n: number, input: Input = idle): SlugEvent[] {
 function grenade(s: SlugsState, x: number, y: number): void {
   s.projs.push({
     id: s.nextId++, kind: 'grenade', x: x * ONE, y: y * ONE, vx: 0, vy: 0, fuse: 400, bounce: 39322, wind: false, damage: 50, crater: 48, bias: 10,
-    owner: 0, free: true, rest: false, age: 0, life: -1, tx: 0, ty: 0, dir: 1, dig: 0, hops: 0,
+    owner: 0, free: true, rest: false, age: 0, life: -1, tx: 0, ty: 0, dir: 1, dig: 0, hops: 0, stuck: null, on: -1,
   });
 }
 

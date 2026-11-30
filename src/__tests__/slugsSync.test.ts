@@ -416,7 +416,10 @@ describe('slugs inputs as text', () => {
     expect(parseInputs('3Q')).toBeNull();
     expect(parseInputs('K1')).toBeNull();
     expect(parseInputs('1T00a')).toBeNull();
-    expect(parseInputs('1Wz')).toBeNull(); // a weapon this client does not have
+    expect(parseInputs('1W~')).toBeNull();
+    // Every one of the 36 digits names a weapon, so one more than the list holds cannot be written at all.
+    expect(WEAPONS.length).toBe(36);
+    expect(parseInputs('1Wz')).toEqual([{ tick: 1, act: { t: 'weapon', w: WEAPONS[35] } }]);
     expect(parseInputs('')).toEqual([]);
   });
 
@@ -478,6 +481,7 @@ describe('slugs settings', () => {
       roundMinutes: DEFAULT_OPTIONS.roundMinutes,
       placing: DEFAULT_OPTIONS.placing,
       crates: DEFAULT_OPTIONS.crates,
+      sizes: DEFAULT_OPTIONS.sizes,
     },
   };
 
@@ -555,7 +559,7 @@ describe('slugs settings', () => {
       level: 5,
       map: 'canyon',
       ground: THEME_IDS[1],
-      options: { turnSeconds: 20, startHp: 200, windScale: 0, mines: 12, barrels: 12, weapons: 'all', roundMinutes: 30, placing: 'players', crates: false },
+      options: { turnSeconds: 20, startHp: 200, windScale: 0, mines: 12, barrels: 12, weapons: 'all', roundMinutes: 30, placing: 'players', crates: false, sizes: 'large' },
     };
     for (const choices of [FIRST, picked]) {
       const settings = settingsOf(choices);

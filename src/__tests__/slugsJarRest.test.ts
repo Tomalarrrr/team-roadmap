@@ -72,7 +72,7 @@ describe('a jar that comes down on a slug', () => {
       const jar: Proj = {
         id: s.nextId++, kind: 'jar', x: (px(under.x) + dx) * ONE, y: (px(under.y) - SLUG_HALF_H - 12) * ONE, vx: 0, vy: 0,
         fuse: 150, bounce: 19661, wind: false, damage: 100, crater: 99, bias: 75, owner: 0, free: true, rest: false,
-        age: 0, life: -1, tx: 0, ty: 0, dir: 1, dig: 0, hops: 0,
+        age: 0, life: -1, tx: 0, ty: 0, dir: 1, dig: 0, hops: 0, stuck: null, on: -1,
       };
       s.projs.push(jar);
       s.phase = 'settle';
