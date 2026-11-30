@@ -19,7 +19,7 @@ import type { Input, SlugEvent, SlugsState } from '../../slugsGameLogic';
 import { BEAT_LIVE_MS, POLL_LIVE_MS, silent, SILENT_LIVE_MS } from '../swarm/swarmSync';
 import type { Ear } from '../swarm/swarmSync';
 import type { GameDriver } from './driver';
-import { addChunks, frame, landed, newLockstep, reportDue, resultOf, sealed, sending, takeRoom } from './slugsSync';
+import { addChunks, canStep, frame, landed, newLockstep, reportDue, resultOf, sealed, sending, takeRoom, waitsOn } from './slugsSync';
 
 /** rAF stops in a hidden tab; this keeps the match running and the seat reporting from there. */
 const BACKGROUND_PUMP_MS = 250;
@@ -28,13 +28,19 @@ const STREAM_FIRST_MS = 3000;
 const STREAM_GRACE_MS = 2000;
 const REFOLLOW_MS = 5000;
 const REFOLLOW_MAX_MS = 60_000;
-/** Reads failing in a row before the link is shown as lost. */
-const FAILURES_LOST = 3;
+/** Both seats write once a second, so a stream quiet for two beats may be dead: the room is read as well until it speaks. */
+const STREAM_LATE_MS = 2 * BEAT_LIVE_MS;
+/** Nothing heard from the room for this long is shown as a lost connection. */
+const LOST_MS = 4 * BEAT_LIVE_MS;
 /** After a refused or failed seat write, the wait before the next, doubling each time it fails again. */
 const RETRY_FIRST_MS = 100;
 const RETRY_MOST_MS = 2000;
-/** A seat that wrote nothing for this long is shown as reconnecting: three of its beats. */
-const QUIET_MS = 3 * BEAT_LIVE_MS;
+/**
+ * A seat that wrote nothing for this long is shown as reconnecting: soon while
+ * the match stands still for its inputs, later while its silence costs nobody anything.
+ */
+const QUIET_WAITED_MS = 4 * BEAT_LIVE_MS;
+const QUIET_MS = 10 * BEAT_LIVE_MS;
 
 const ROOM_KEY = 'slugs-room';
 
@@ -96,7 +102,8 @@ export function onlineDriver(code: string, sessionId: string, match: SlugsMatch)
   let room: SlugsRoom | null = null;
   /** No write goes until the room has been read once: a reload has to take back its own inputs first. */
   let heard = false;
-  let failures = 0;
+  /** When the room was last read, from the stream or the timer. */
+  let readAt = performance.now();
   let seq = Math.floor(Math.random() * 1e9);
   let putBusy = false;
   let sentAt = -Infinity;
@@ -121,7 +128,7 @@ export function onlineDriver(code: string, sessionId: string, match: SlugsMatch)
   const forfeited = () => room?.m.game === ls.game && room.m.status === 'finished' && room.m.gone !== undefined;
 
   const take = (next: SlugsRoom | null) => {
-    failures = 0;
+    readAt = performance.now();
     if (!next) return;
     room = next;
     heard = true;
@@ -187,15 +194,16 @@ export function onlineDriver(code: string, sessionId: string, match: SlugsMatch)
       dropStream(heardAt === 0);
     }
     if (!unfollow && now >= followAt && typeof EventSource !== 'undefined') follow();
-    if (!heardAt) {
+    const heardBefore = heardAt;
+    if (!heardAt || now - heardAt > STREAM_LATE_MS) {
       try {
         const next = await getRoom(code);
         if (!running) return;
-        if (!heardAt) take(next);
+        // What the stream said while the read was out is newer.
+        if (heardAt === heardBefore || !heardAt) take(next);
       } catch (err) {
         if (!running) return;
         console.warn('[Slugs] Room read failed:', err);
-        failures++;
         // Silence is only counted against the other seats while this one can hear.
         for (const ear of Object.values(ears)) ear.at = performance.now();
       }
@@ -290,14 +298,16 @@ export function onlineDriver(code: string, sessionId: string, match: SlugsMatch)
       const m = room?.m;
       const now = performance.now();
       const others: OtherSeat[] = [];
+      const waited = canStep(ls) ? null : waitsOn(ls);
       for (const other of ls.seats) {
         if (other === seat || !match.players[other]) continue;
         const name = names.get(other)!;
         const left = !m || m.game !== ls.game ? false : !m.players[other] || m.out?.[other] !== undefined || m.gone === other;
         const ear = ears[other];
         if (left) others.push({ seat: other, name, state: 'left' });
-        else if (ear && heard && m?.status === 'playing' && now - ear.at > QUIET_MS) {
-          others.push({ seat: other, name, state: 'reconnecting', secondsLeft: Math.max(0, Math.ceil((SILENT_LIVE_MS - (now - ear.at)) / 1000)) });
+        // Counted to the last read and not to now: while this client hears nothing, the silence is its own.
+        else if (ear && heard && m?.status === 'playing' && readAt - ear.at > (waited === other ? QUIET_WAITED_MS : QUIET_MS)) {
+          others.push({ seat: other, name, state: 'reconnecting', secondsLeft: Math.max(0, Math.ceil((SILENT_LIVE_MS - (readAt - ear.at)) / 1000)) });
         } else others.push({ seat: other, name, state: 'here' });
       }
       let result: OnlineStatus['result'] = null;
@@ -307,7 +317,7 @@ export function onlineDriver(code: string, sessionId: string, match: SlugsMatch)
         if (winner !== null) result = { winner, forfeit: false, mine: winner === seat };
       }
       return {
-        link: failures >= FAILURES_LOST ? 'lost' : 'connected',
+        link: running && now - readAt > LOST_MS ? 'lost' : 'connected',
         others,
         result,
         next: Boolean(m && m.game > ls.game),

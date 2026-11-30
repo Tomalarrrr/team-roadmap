@@ -14,6 +14,7 @@
 import { generateGameCode } from '../utils/gameUtils';
 import { applyRoomEvent } from './swarmApi';
 import { bust, getServerTimestamp, proxyGet, proxyPut, proxyRemove, proxyTransaction } from './dbProxy';
+import { overLanes } from './lanes';
 
 export const SEATS = ['a', 'b', 'c', 'd', 'e', 'f'] as const;
 export type Seat = (typeof SEATS)[number];
@@ -195,8 +196,8 @@ function withoutOut(match: SlugsMatch, seat: Seat): SlugsMatch {
  */
 export async function getRoom(code: string): Promise<SlugsRoom | null> {
   const [m, s] = await Promise.all([
-    proxyGet<SlugsMatch>(matchPath(code), LIVE_TIMEOUT_MS),
-    proxyGet<SlugsRoom['s']>(`${roomPath(code)}/s`, LIVE_TIMEOUT_MS),
+    overLanes((lane) => proxyGet<SlugsMatch>(matchPath(code), LIVE_TIMEOUT_MS, lane)),
+    overLanes((lane) => proxyGet<SlugsRoom['s']>(`${roomPath(code)}/s`, LIVE_TIMEOUT_MS, lane)),
   ]);
   if (!m) return null;
   return s ? { m, s } : { m };
@@ -204,7 +205,8 @@ export async function getRoom(code: string): Promise<SlugsRoom | null> {
 
 /** Every chunk sealed so far for one seat in one game, by key (`c0`, `c1`, ...). */
 export async function getChunks(code: string, game: number, seat: Seat): Promise<Record<string, string>> {
-  return (await proxyGet<Record<string, string>>(`${roomPath(code)}/h/${gameKey(game)}/${seat}`, LIVE_TIMEOUT_MS)) ?? {};
+  const path = `${roomPath(code)}/h/${gameKey(game)}/${seat}`;
+  return (await overLanes((lane) => proxyGet<Record<string, string>>(path, LIVE_TIMEOUT_MS, lane))) ?? {};
 }
 
 /** A seat's sealed chunks for a game as the room holds them, from a read that included `h`. */
@@ -253,7 +255,18 @@ export function followRoom(code: string, onRoom: (room: SlugsRoom | null) => voi
 
 /** `at` is stamped by the server. */
 export function putSeat(code: string, seat: Seat, state: SeatWrite): Promise<void> {
-  return proxyPut(`${roomPath(code)}/s/${seat}`, { ...state, at: getServerTimestamp() }, LIVE_TIMEOUT_MS);
+  const path = `${roomPath(code)}/s/${seat}`;
+  let copies = 0;
+  return overLanes(async (lane) => {
+    const again = copies++ > 0;
+    try {
+      await proxyPut(path, { ...state, at: getServerTimestamp() }, LIVE_TIMEOUT_MS, lane);
+    } catch (err) {
+      // When the first copy landed and only its answer was lost, the rules refuse
+      // the second: the write it was built on is no longer the last.
+      if (!again || (await proxyGet<SlugsSeatState>(path, LIVE_TIMEOUT_MS, lane))?.seq !== state.seq) throw err;
+    }
+  });
 }
 
 /**
@@ -261,7 +274,8 @@ export function putSeat(code: string, seat: Seat, state: SeatWrite): Promise<voi
  * that reads that seat write can always fetch the chunk.
  */
 export function putChunk(code: string, game: number, seat: Seat, index: number, text: string): Promise<void> {
-  return proxyPut(`${roomPath(code)}/h/${gameKey(game)}/${seat}/${chunkKey(index)}`, text, LIVE_TIMEOUT_MS);
+  const path = `${roomPath(code)}/h/${gameKey(game)}/${seat}/${chunkKey(index)}`;
+  return overLanes((lane) => proxyPut(path, text, LIVE_TIMEOUT_MS, lane));
 }
 
 /** Change the match in the lobby as this session, refused with `refusal` when `change` returns undefined. */

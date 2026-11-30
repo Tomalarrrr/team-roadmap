@@ -10,6 +10,7 @@
 //    the latency is acceptable.
 
 import { fetchWithTimeout, sleep, jitter } from '../utils/fetchWithTimeout';
+import type { Lane } from './lanes';
 
 export type Unsubscribe = () => void;
 
@@ -41,8 +42,8 @@ export function bust(path: string): string {
   return `${PROXY_BASE}/${path}${sep}_cb=${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
 }
 
-export async function proxyGet<T = unknown>(path: string, timeoutMs = REQUEST_TIMEOUT_MS): Promise<T | null> {
-  const res = await fetchWithTimeout(bust(path), { method: 'GET', cache: 'no-store' }, timeoutMs);
+export async function proxyGet<T = unknown>(path: string, timeoutMs = REQUEST_TIMEOUT_MS, lane?: Lane): Promise<T | null> {
+  const res = await fetchWithTimeout(bust(path), { method: 'GET', cache: 'no-store', credentials: lane }, timeoutMs);
   if (!res.ok) throw new Error(`GET ${path} failed: ${res.status}`);
   const text = await res.text();
   return text && text !== 'null' ? (JSON.parse(text) as T) : null;
@@ -62,11 +63,12 @@ export async function proxyGetWithEtag<T = unknown>(path: string): Promise<{ val
 }
 
 /** Unconditional overwrite, for a node only one client ever writes. */
-export async function proxyPut(path: string, value: object | string, timeoutMs = REQUEST_TIMEOUT_MS): Promise<void> {
+export async function proxyPut(path: string, value: object | string, timeoutMs = REQUEST_TIMEOUT_MS, lane?: Lane): Promise<void> {
   const res = await fetchWithTimeout(`${PROXY_BASE}/${path}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(value),
+    credentials: lane,
   }, timeoutMs);
   if (!res.ok) throw new Error(`PUT ${path} failed: ${res.status}`);
 }

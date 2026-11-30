@@ -259,6 +259,10 @@ mechanic is worth having it gets an original name and look (seedpod, jar, snail,
 | 2026-11-27 | Sweeps on the live rules: 360 idle matches (12 maps × 30 seeds, mines 12, barrels 4); 36 matches CPU 3 against 5 with every weapon; 900 grenades dropped on every map | Settle stuck 0, objects moved before turn 1 ends 0, slug hurt 0 (before placement on held ground: 247 and 42); 36 of 36 over, longest settle 531 ticks; 0 of 900 never rested |
 | 2026-11-27 | Red team by experiment: 1,592 shaped scenes (wall corners, shafts, V notches, jar and mine) and 2,700 random drops over 9 seeds, low gravity in 3 of 10 | 0 stuck. Before the wedged-corner rule: a mine in a 10°/70° V, 1 of 196; a jar beside a 1 px spike in low gravity, 4 of 300 on seed 9 |
 | 2026-11-27 | Mutations on the rest rules: placement anywhere; no went-nowhere rest for mines, for shots; heights alone decide steep for shots; no corner for wedged mines, for wedged shots; corner without being wedged for mines, for shots | Each failed its test. Mine rollsOn was tried and dropped, as no scene needed it |
+| 2026-11-30 | Dead connections: Vercel log of room 9NEB over 22 min | No refused writes; one player's writes missing nine times, 23.3 to 24.2 s each, a dead connection the browser kept. Reads and writes now race a second connection; not yet seen in a real two-player match |
+| 2026-11-30 | Mutations on the second connection and its timings (20) | 17 failed a test. Open: rejecting on the first lane's failure, the quiet test's clock, QUIET_WAITED_MS halved |
+| 2026-11-30 | slugsBarrels, slugsStrikePlace (new) | `Tests 14 passed (14)`; `Tests 10 passed (10)`; 17 and 14 mutations, each failed a test |
+| 2026-11-30 | Level 1's damage as a share of level 5's, six seeds × 12 maps | Live rules 0.31 to 0.42, these 0.19 to 0.52; level 5 won 11 or 12 of 12. Its test now pools two seeds |
 
 ## Next task
 

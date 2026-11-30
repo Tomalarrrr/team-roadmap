@@ -125,11 +125,13 @@ describe('the computer against itself, on every map design', () => {
   });
 
   it('level 1 lands far less of its fire than level 5, but still lands some', () => {
-    const l1 = total(games, 1);
-    const l5 = total(games, 5);
+    // Two seeds' matches: over one alone, level 1's share ran from 0.19 to 0.52 of level 5's on six seeds.
+    const both = [...games, ...MAP_DESIGN_IDS.map((map, i) => play(12, map, i % 2 ? [1, 5] : [5, 1]))];
+    const l1 = total(both, 1);
+    const l5 = total(both, 5);
     expect(l1.enemyLost / l1.turns).toBeGreaterThan(1);
     expect(l1.enemyLost / l1.turns).toBeLessThan((l5.enemyLost / l5.turns) / 2);
-  });
+  }, 120_000);
 
   it('thinks a piece a tick, never long on one', () => {
     const ms = games.flatMap((g) => g.thinkMs).sort((a, b) => a - b);

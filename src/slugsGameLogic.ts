@@ -297,9 +297,11 @@ const SHOT_RANGE = 900;
 const LONG_RANGE = 2400;
 const DYNAMITE_FUSE = 5 * 50;
 const JAR_FUSE = 3 * 50;
-const STRIKE_MISSILES = 5;
+export const STRIKE_MISSILES = 5;
 const STRIKE_GAP = 26;
-const STRIKE_SPEED = 7 * ONE;
+/** Steep, so a hill beside the point picked rarely takes the missiles meant for it. Ours. */
+const STRIKE_SPEED = 3 * ONE;
+const STRIKE_FALL = 8 * ONE;
 /** Homing: flies as a shell for 0.5 s, steers until 4 s, goes off by itself at 10 s. */
 const HOMING_LOCK = 25;
 const HOMING_END = 200;
@@ -369,7 +371,8 @@ const MINE_FUSE = 3 * 50;
 const DUD_BAG = 6;
 const MINE_HALF = { w: 4, h: 2 };
 /** Barrels: what they take before they burst, and the burst. All ours (the source gives no numbers). */
-const BARREL_HP = 40;
+/** Any blast that reaches a barrel with this much damage left bursts it. At 40, a bazooka had to land within 10 px and an air strike never did it. */
+const BARREL_HP = 10;
 const BARREL_HALF = { w: 6, h: 8 };
 const BARREL_BLAST = { damage: 50, crater: 40, bias: 50 };
 /**
@@ -880,6 +883,24 @@ export function fits(t: Uint8Array, x: number, y: number): boolean {
 
 const grounded = (t: Uint8Array, x: number, y: number) => !fits(t, x, y + 1);
 
+const inBarrel = (o: Obj, x: number, y: number) =>
+  Math.abs(px(o.x) - x) <= SLUG_HALF_W + BARREL_HALF.w && Math.abs(px(o.y) - y) < SLUG_HALF_H + BARREL_HALF.h;
+
+const NO_BARRELS: readonly Obj[] = [];
+
+/** The barrels a slug cannot pass and can stand on. Not one it is already inside, as when one fell on it: it would be held there. */
+function barrelsFor(state: SlugsState, slug: Slug): readonly Obj[] {
+  if (!state.objs.some((o) => o.kind === 'barrel')) return NO_BARRELS;
+  return state.objs.filter((o) => o.kind === 'barrel' && !inBarrel(o, px(slug.x), px(slug.y)));
+}
+
+const fitsAmong = (t: Uint8Array, barrels: readonly Obj[], x: number, y: number) =>
+  fits(t, x, y) && !barrels.some((o) => inBarrel(o, x, y));
+
+/** Whether a barrel, and no land, is what a slug is standing on. */
+const onBarrel = (state: SlugsState, slug: Slug) =>
+  !grounded(state.terrain, px(slug.x), px(slug.y)) && !fitsAmong(state.terrain, barrelsFor(state, slug), px(slug.x), px(slug.y) + 1);
+
 /** Which way the land around a point faces: the sum of the empty directions. Not normalised. */
 function normalAt(t: Uint8Array, x: number, y: number): { nx: number; ny: number } {
   let nx = 0;
@@ -1187,33 +1208,46 @@ export function placeSlugs(state: SlugsState): boolean {
 /** A slug placed by a player keeps this far from every slug already placed, so two never stand in one another. Ours. */
 const PLACE_APART = 2 * SLUG_HALF_W + 4;
 
-/**
- * Whether the slug being placed may start at `s`: clear of the slugs already
- * placed, off any mine's trigger and not inside a barrel, by placeObjects' own
- * measure of near.
- */
+/** Whether the slug being placed may start at `s`: clear of the slugs already placed. Mines and barrels come after. */
 function seatFree(state: SlugsState, s: Spot): boolean {
-  const near = (o: Obj) => Math.abs(px(o.x) - s.x) + Math.abs(px(o.y) - s.y);
-  if (state.objs.some((o) => near(o) < (o.kind === 'mine' ? MINE_REACH + 30 : 30))) return false;
   const placed = state.slugs.filter((g) => !state.placing.includes(g.id));
   return placed.every((g) => Math.abs(px(g.x) - s.x) >= PLACE_APART || Math.abs(px(g.y) - s.y) >= PLACE_APART);
 }
 
+/** A click that lands in rock, or on a slug already placed, still counts if there is room this near it. Ours. */
+const PLACE_NUDGE = 24;
+
 /**
- * Where a click at (x, y) puts the slug being placed: the free seat nearest it,
- * so a click in the sky drops it to the ground below. Null outside placement or
- * when no seat is free. The scene shows the same answer under the pointer.
+ * Where a click at (x, y) puts the slug being placed: that spot exactly, or the
+ * ground straight below it, in a cave as much as on a hilltop. With no room
+ * there it is the nearest room within PLACE_NUDGE. Null outside placement, over
+ * water or deep in rock. The scene shows the same answer under the pointer.
  */
 export function placeSpot(state: SlugsState, x: number, y: number): Spot | null {
   if (state.phase !== 'place') return null;
+  const t = state.terrain;
+  const lowest = state.water - SLUG_HALF_H - 1;
+  const at = Math.max(TELEPORT_TOP, Math.min(lowest, y));
   let best: Spot | null = null;
   let bestD = Infinity;
-  for (const s of state.seats) {
-    const d = (s.x - x) * (s.x - x) + (s.y - y) * (s.y - y);
-    if (d < bestD && seatFree(state, s)) {
-      best = s;
-      bestD = d;
+  for (let dx = 0; dx <= PLACE_NUDGE; dx = dx > 0 ? -dx : 1 - dx) {
+    const cx = x + dx;
+    if (cx < SLUG_HALF_W || cx >= W - SLUG_HALF_W) continue;
+    for (let dy = 0; Math.abs(dy) <= PLACE_NUDGE; dy = dy < 0 ? -dy : -dy - 1) {
+      const d = dx * dx + dy * dy;
+      if (d >= bestD || at + dy < TELEPORT_TOP || at + dy > lowest || !fits(t, cx, at + dy)) continue;
+      let floor = at + dy;
+      // Only the row its feet come down into: the rest of the body was clear a row above.
+      const open = (row: number) => row < H && t.subarray(row * W + cx - SLUG_HALF_W, row * W + cx + SLUG_HALF_W + 1).every((cell) => cell === 0);
+      while (floor <= lowest && open(floor + SLUG_HALF_H)) floor++;
+      if (floor <= lowest && seatFree(state, { x: cx, y: floor })) {
+        best = { x: cx, y: floor };
+        bestD = d;
+      }
+      break;
     }
+    // The column clicked is kept whenever it has room at all: sideways is only for a click in a wall or on a slug.
+    if (dx === 0 && best) return best;
   }
   return best;
 }
@@ -1258,10 +1292,11 @@ function beginPlacing(state: SlugsState): void {
   nextToPlace(state);
 }
 
-/** Hand the next slug in the queue to its team to place, or, once all are placed, start the first turn. */
+/** Hand the next slug in the queue to its team to place, or, once all are placed, lay the mines and barrels and start the first turn. */
 function nextToPlace(state: SlugsState): void {
   if (state.placing.length === 0) {
     state.seats = [];
+    placeObjects(state);
     beginTurn(state, randInt(state, state.teams.length));
     return;
   }
@@ -1300,23 +1335,47 @@ function placeTick(state: SlugsState, input: Input): void {
   nextToPlace(state);
 }
 
-/** Scatter mines and barrels on free standing spots well clear of the slugs and of each other. */
-function placeObjects(state: SlugsState, mines: number, barrels: number): void {
+/** Places drawn for each mine or barrel; the one furthest from those already laid is taken, which spreads them over the land. Ours. */
+const OBJ_DRAWS = 12;
+/**
+ * Clear ground kept from the slugs and from other mines and barrels, for a mine
+ * and for a barrel. The second lets a crowded land (sixteen slugs on hills) take
+ * the number asked for: still outside a mine's trigger. Ours.
+ */
+const OBJ_CLEAR: readonly { mine: number; barrel: number; each: number }[] = [
+  { mine: MINE_REACH + 30, barrel: MINE_REACH + 30, each: 45 },
+  { mine: MINE_REACH + 12, barrel: 36, each: 28 },
+];
+
+/** Lay the mines and barrels on ground a slug could start on, clear of the slugs, the zip posts and each other. */
+function placeObjects(state: SlugsState): void {
+  const room = roomTest(state);
   // Only on ground that holds: a mine set down on a hillside slides off it before anyone has moved.
-  const spots = standingSpots(state.terrain, state.water).filter((s) => holds(dropAt(state.terrain, s.x, s.y + SLUG_HALF_H)));
+  const spots = openSpots(state).filter((s) => holds(dropAt(state.terrain, s.x, s.y + SLUG_HALF_H)));
   if (spots.length === 0) return;
-  const kinds: ObjKind[] = [...Array<ObjKind>(mines).fill('mine'), ...Array<ObjKind>(barrels).fill('barrel')];
-  for (const kind of kinds) {
-    for (let tries = 0; tries < 60; tries++) {
-      const s = spots[randInt(state, spots.length)];
-      const nearSlug = state.slugs.some((g) => Math.abs(px(g.x) - s.x) + Math.abs(px(g.y) - s.y) < MINE_REACH + 30);
-      const nearObj = state.objs.some((o) => Math.abs(px(o.x) - s.x) < 30 && Math.abs(px(o.y) - s.y) < 30);
-      if (nearSlug || nearObj) continue;
-      const half = kind === 'mine' ? MINE_HALF : BARREL_HALF;
-      state.objs.push(newObj(state, kind, s.x, s.y + SLUG_HALF_H - half.h, 50 * randInt(state, 4)));
-      break;
+  const apart = (s: Spot, x: number, y: number) => Math.abs(x - s.x) + Math.abs(y - s.y);
+  const lay = (kind: 'mine' | 'barrel', clear: (typeof OBJ_CLEAR)[number]) => {
+    const half = kind === 'mine' ? MINE_HALF : BARREL_HALF;
+    let best: Spot | null = null;
+    let bestGap = 0;
+    for (let tries = 0, drawn = 0; tries < 120 && drawn < OBJ_DRAWS; tries++) {
+      const spot = spots[randInt(state, spots.length)];
+      const at = { x: spot.x, y: spot.y + SLUG_HALF_H - half.h };
+      if (state.slugs.some((g) => apart(at, px(g.x), px(g.y)) < clear[kind])) continue;
+      if (state.zips.some((z) => apart(spot, z.ax, z.ay) < 48 || apart(spot, z.bx, z.by) < 48)) continue;
+      const gap = Math.min(W, ...state.objs.map((o) => apart(at, px(o.x), px(o.y))));
+      if (gap < clear.each || !room(spot)) continue;
+      drawn++;
+      if (gap > bestGap) {
+        best = at;
+        bestGap = gap;
+      }
     }
-  }
+    if (best) state.objs.push(newObj(state, kind, best.x, best.y, 50 * randInt(state, 4)));
+    return best !== null;
+  };
+  const kinds = [...Array<'mine'>(state.opts.mines).fill('mine'), ...Array<'barrel'>(state.opts.barrels).fill('barrel')];
+  for (const kind of kinds) OBJ_CLEAR.some((clear) => lay(kind, clear));
 }
 
 function newObj(state: SlugsState, kind: ObjKind, x: number, y: number, delay: number): Obj {
@@ -1408,13 +1467,13 @@ export function newGame(seed: number, setups: TeamSetup[], perTeam: number, opti
   });
   // A land too broken to seat everyone is swapped for the next seed's.
   for (let land = 1; !placeSlugs(state); land++) state.terrain = buildMap(opts.map, (seed + land * 7919) >>> 0);
-  placeObjects(state, opts.mines, opts.barrels);
   state.zips = stringZips(state.terrain, state.water, seed);
   // Placement still seats everyone first: it proves the land has room, and is where a slug no seat is free for stays.
   if (opts.placing === 'players') {
     beginPlacing(state);
     return state;
   }
+  placeObjects(state);
   state.activeTeam = randInt(state, state.teams.length);
   beginTurn(state, state.activeTeam);
   return state;
@@ -1690,12 +1749,15 @@ export function explode(state: SlugsState, x: number, y: number, damage: number,
   for (const o of state.objs) {
     // A mine is shoved out to `reach` and a barrel not at all, but only the crater itself hurts a barrel or trips a mine.
     // A barrel is hurt as a slug is, by the blast's distance to its body, so a shot that hits it does full damage.
-    const d = o.kind === 'barrel' ? unitTo(kx, ky, px(o.x), px(o.y)).d : pushBody(o);
+    if (o.kind === 'barrel') {
+      o.hp -= blastDamage(damage, crater, distToBox(px(o.x), px(o.y), BARREL_HALF.w, BARREL_HALF.h, x, y));
+      continue;
+    }
+    const d = pushBody(o);
     // Left open, the chute would ease a shoved crate straight back to drifting with the wind.
     if (o.kind === 'crate' && d < reach) o.chute = false;
     if (d >= crater) continue;
     if (o.kind === 'crate') o.hp = 0;
-    else if (o.kind === 'barrel') o.hp -= blastDamage(damage, crater, distToBox(px(o.x), px(o.y), BARREL_HALF.w, BARREL_HALF.h, x, y));
     else if (!o.dud && o.fuse < 0) {
       // A blast trips a mine whether or not it has armed, and it goes off as a slug would set it off.
       o.fuse = Math.max(1, o.delay);
@@ -2168,23 +2230,24 @@ function stepObj(state: SlugsState, o: Obj): boolean {
  */
 function moveSlug(state: SlugsState, slug: Slug): number {
   const t = state.terrain;
+  const barrels = barrelsFor(state, slug);
   const steps = Math.max(1, Math.ceil(Math.max(Math.abs(slug.vx), Math.abs(slug.vy)) / ONE));
   for (let i = 0; i < steps; i++) {
     const nx = slug.x + Math.trunc(slug.vx / steps);
     const ny = slug.y + Math.trunc(slug.vy / steps);
-    if (fits(t, px(nx), px(ny))) {
+    if (fitsAmong(t, barrels, px(nx), px(ny))) {
       slug.x = nx;
       slug.y = ny;
       continue;
     }
-    const upright = fits(t, px(slug.x), px(ny));
-    const level = fits(t, px(nx), px(slug.y));
+    const upright = fitsAmong(t, barrels, px(slug.x), px(ny));
+    const level = fitsAmong(t, barrels, px(nx), px(slug.y));
     // A slug that jumped or stepped off is not thrown: it climbs onto a lip it clips, as a walk
     // climbs a step, and meeting a wall it slides up it rather than being flung back off it.
     const leapt = slug.mode === 'air' && !slug.blown;
     if (leapt && nx !== slug.x && (upright || !level)) {
       let lip = 1;
-      while (lip <= STEP_PX && !fits(t, px(nx), px(ny) - lip)) lip++;
+      while (lip <= STEP_PX && !fitsAmong(t, barrels, px(nx), px(ny) - lip)) lip++;
       if (lip <= STEP_PX) {
         slug.x = nx;
         slug.y = ny - lip * ONE;
@@ -2201,7 +2264,7 @@ function moveSlug(state: SlugsState, slug: Slug): number {
       if (level) slug.x = nx;
       // A thrown slug bounces off the ground's own slope, so one coming down on a hillside is sent on down it.
       if (slug.mode === 'air' && slug.blown) {
-        const n = groundUnder(t, slug);
+        const n = fits(t, px(slug.x), px(ny)) ? { nx: 0, ny: -1 } : groundUnder(t, slug);
         reflect(slug, n.nx, n.ny, BOUNCE_ALONG, SLUG_BOUNCE);
         if (slug.vy < -SLUG_HOP) return impact;
       }
@@ -2238,7 +2301,7 @@ function land(state: SlugsState, slug: Slug, impact: number): void {
   // Only a slug thrown by a blast or a blow skids on landing; a jump or a drop stops where it lands.
   // It stays thrown while it slides, so one that skids off a ledge falls without steering.
   // The slide's own stopping speed, so a slow throw skids a few px rather than stopping dead.
-  if (slug.blown && (Math.abs(slug.vx) >= SLIDE_STOP || !holds(dropAt(state.terrain, px(slug.x), px(slug.y) + SLUG_HALF_H)))) slug.mode = 'slide';
+  if (slug.blown && (Math.abs(slug.vx) >= SLIDE_STOP || (!holds(dropAt(state.terrain, px(slug.x), px(slug.y) + SLUG_HALF_H)) && !onBarrel(state, slug)))) slug.mode = 'slide';
   else standStill(slug);
 }
 
@@ -2264,7 +2327,7 @@ function stepSlug(state: SlugsState, slug: Slug): void {
   if (state.using && slug.id === state.active && (state.using.w === 'blowtorch' || state.using.w === 'drill')) return;
   switch (slug.mode) {
     case 'stand':
-      if (!grounded(t, px(slug.x), px(slug.y))) {
+      if (!grounded(t, px(slug.x), px(slug.y)) && !onBarrel(state, slug)) {
         slug.mode = 'air';
         slug.vx = 0;
         slug.vy = 0;
@@ -2272,7 +2335,7 @@ function stepSlug(state: SlugsState, slug: Slug): void {
       return;
     case 'slide': {
       const drop = dropAt(t, px(slug.x), px(slug.y) + SLUG_HALF_H);
-      const steep = !holds(drop);
+      const steep = !holds(drop) && !onBarrel(state, slug);
       slug.vx = Math.trunc((slug.vx * FRICTION) / ONE) + (steep ? downhill(state, drop) : 0);
       if (!steep && Math.abs(slug.vx) < SLIDE_STOP) {
         standStill(slug);
@@ -2320,7 +2383,7 @@ function stepSlug(state: SlugsState, slug: Slug): void {
       slug.vy += gravity(state);
       slug.vx = Math.max(-JET_CAP, Math.min(JET_CAP, slug.vx));
       slug.vy = Math.max(-JET_CAP, Math.min(JET_CAP, slug.vy));
-      const aloft = fits(state.terrain, px(slug.x), px(slug.y) + 1);
+      const aloft = fitsAmong(t, barrelsFor(state, slug), px(slug.x), px(slug.y) + 1);
       if (moveSlug(state, slug) >= 0) {
         slug.vx = 0;
         // Coming down onto the land switches the jetpack off, as running out of fuel does; one
@@ -2359,7 +2422,8 @@ function steer(slug: Slug, dir: 1 | -1): void {
 
 /** Snap a landed slug down onto the ground under it. */
 function settleDown(state: SlugsState, slug: Slug): void {
-  for (let k = 0; k < STEP_PX && fits(state.terrain, px(slug.x), px(slug.y) + 1); k++) slug.y = (px(slug.y) + 1) * ONE;
+  const barrels = barrelsFor(state, slug);
+  for (let k = 0; k < STEP_PX && fitsAmong(state.terrain, barrels, px(slug.x), px(slug.y) + 1); k++) slug.y = (px(slug.y) + 1) * ONE;
   slug.y = px(slug.y) * ONE;
 }
 
@@ -2368,12 +2432,12 @@ function settleDown(state: SlugsState, slug: Slug): void {
  * `climb` px or dropping up to STEP_PX: its new height, and whether it walked
  * off a ledge (then the height is where it starts to fall from). Null if blocked.
  */
-function footAt(t: Uint8Array, x: number, y: number, climb: number): { y: number; drop: boolean } | null {
+function footAt(t: Uint8Array, x: number, y: number, climb: number, barrels = NO_BARRELS): { y: number; drop: boolean } | null {
   for (let up = 0; up <= climb; up++) {
-    if (!fits(t, x, y - up)) continue;
+    if (!fitsAmong(t, barrels, x, y - up)) continue;
     let ny = y - up;
     let down = 0;
-    while (down <= STEP_PX && fits(t, x, ny + 1)) {
+    while (down <= STEP_PX && fitsAmong(t, barrels, x, ny + 1)) {
       ny++;
       down++;
     }
@@ -2415,7 +2479,7 @@ function stepAlong(state: SlugsState, slug: Slug, dir: number, climb: number, ke
   const x = px(slug.x) + dir;
   const y = px(slug.y);
   if (x < -40 || x > W + 40) return false;
-  const foot = footAt(t, x, y, climb);
+  const foot = footAt(t, x, y, climb, barrelsFor(state, slug));
   if (!foot || tooSteep(t, x, y, dir, climb)) return false;
   slug.x = x * ONE + (slug.x - px(slug.x) * ONE);
   slug.y = foot.y * ONE;
@@ -2959,8 +3023,10 @@ function fire(state: SlugsState, slug: Slug): void {
       break;
     }
     case 'mine': {
-      const dx = boxFree(state.terrain, sx + slug.facing * 8, sy, MINE_HALF.w, MINE_HALF.h) ? slug.facing * 8 : 0;
-      const mine = newObj(state, 'mine', sx + dx, sy, MINE_FUSE);
+      // Set down on the ground at its feet, a step ahead. At a ledge that step is over the edge, and it falls.
+      const ahead = slug.facing * (MINE_HALF.w + SLUG_HALF_W);
+      const foot = slug.mode === 'stand' ? footAt(state.terrain, sx + ahead, px(slug.y), STEP_PX) : null;
+      const mine = newObj(state, 'mine', foot ? sx + ahead : sx, (foot ? foot.y : px(slug.y)) + SLUG_HALF_H - MINE_HALF.h, MINE_FUSE);
       mine.arm = spec.retreat;
       mine.laid = true;
       state.objs.push(mine);
@@ -3062,6 +3128,10 @@ function blow(state: SlugsState, slug: Slug, w: WeaponId): void {
     }
     hurt(state, s, state.boost & BOOST.double ? 2 * spec.damage : spec.damage);
   }
+  for (const o of state.objs) {
+    const ahead = (px(o.x) - px(slug.x)) * slug.facing;
+    if (o.kind === 'barrel' && ahead >= -2 && ahead <= MELEE_REACH + BARREL_HALF.w && Math.abs(px(o.y) - px(slug.y)) <= SLUG_HALF_H * 2) o.hp -= spec.damage;
+  }
   if (w === 'uppercut') knock(slug, 0, UPPERCUT_SELF, true);
 }
 
@@ -3119,6 +3189,12 @@ function stepUsing(state: SlugsState, slug: Slug, keys: number, pressed: number)
       knock(s, using.w === 'drill' ? 0 : slug.facing * ONE * 2, -2 * ONE, true);
       hurt(state, s, state.boost & BOOST.double ? 2 * spec.damage : spec.damage);
     }
+  }
+  for (const o of state.objs) {
+    if (o.kind !== 'barrel') continue;
+    const ahead = using.w === 'drill' ? px(o.y) - px(slug.y) : (px(o.x) - px(slug.x)) * slug.facing;
+    const side = using.w === 'drill' ? Math.abs(px(o.x) - px(slug.x)) : Math.abs(px(o.y) - px(slug.y));
+    if (ahead > 0 && ahead <= SLUG_HALF_H * 2 + 4 && side <= SLUG_HALF_H * 2) o.hp -= spec.damage;
   }
   if (blocked || using.left <= 0 || pressed & KEY.fire || slug.y > state.water * ONE) {
     state.using = null;
@@ -3190,21 +3266,34 @@ function placeGirder(state: SlugsState, slug: Slug, cx: number, cy: number): boo
   return true;
 }
 
-/** Where the strike's missiles start so that, falling through clear air, they come down on the point picked. */
+/**
+ * How one of the strike's missiles starts for a strike facing `dir` on (tx, ty).
+ * They fall from the sky onto the point picked. Where the land reaches the top
+ * of the map they come out from under that roof instead, or no strike on a
+ * closed cavern could ever land.
+ */
+function strikeMissile(state: SlugsState, dir: 1 | -1, tx: number, ty: number, i: number): { x: number; y: number; vy: number } {
+  const path = [{ x: 0, y: (-60 - i * 4) * ONE, vy: STRIKE_FALL }];
+  while (px(path[path.length - 1].y) < ty) {
+    const at = path[path.length - 1];
+    const vy = Math.min(SPEED_CAP, at.vy + gravity(state));
+    path.push({ x: at.x + dir * STRIKE_SPEED, y: at.y + vy, vy });
+  }
+  const over = tx + (i - (STRIKE_MISSILES >> 1)) * STRIKE_GAP - px(path[path.length - 1].x);
+  const inside = path.findIndex((at) => at.y >= 0);
+  let k = 0;
+  if (inside >= 0 && solidAt(state.terrain, over + px(path[inside].x), 0)) {
+    const open = path.findIndex((at, n) => n >= inside && !solidAt(state.terrain, over + px(at.x), px(at.y)));
+    if (open > 0) k = open;
+  }
+  return { x: over + px(path[k].x), y: px(path[k].y), vy: path[k].vy };
+}
+
 function strike(state: SlugsState, slug: Slug, tx: number, ty: number): void {
   const dir = slug.facing;
-  let x = 0;
-  let y = -60 * ONE;
-  let vy = STRIKE_SPEED;
-  while (px(y) < ty) {
-    vy += gravity(state);
-    x += dir * STRIKE_SPEED;
-    y += vy;
-  }
-  const startX = tx - dir * px(x);
   for (let i = 0; i < STRIKE_MISSILES; i++) {
-    const offset = (i - (STRIKE_MISSILES >> 1)) * STRIKE_GAP;
-    state.projs.push(newProj(state.nextId++, 'missile', startX + offset, -60 - i * 4, dir * STRIKE_SPEED, STRIKE_SPEED, slug.id, {
+    const from = strikeMissile(state, dir, tx, ty, i);
+    state.projs.push(newProj(state.nextId++, 'missile', from.x, from.y, dir * STRIKE_SPEED, from.vy, slug.id, {
       fuse: -1, damage: WEAPON.airstrike.damage, crater: WEAPON.airstrike.crater, bias: WEAPON.airstrike.bias,
     }));
   }
@@ -3797,7 +3886,7 @@ function moveInput(state: SlugsState, me: Slug, plan: CpuPlan): Input {
       }
       if (me.mode !== 'jet') return IDLE;
       plan.flown++;
-      if ((plan.flown > 8 && grounded(state.terrain, px(me.x), px(me.y))) || plan.flown > 300) return fresh(KEY.fire);
+      if ((plan.flown > 8 && (grounded(state.terrain, px(me.x), px(me.y)) || onBarrel(state, me))) || plan.flown > 300) return fresh(KEY.fire);
       // Rise for `len` ticks; push sideways for twice that, then brake, and hold the fall to 2 px a tick.
       let keys = plan.flown < plan.len || me.vy > 2 * ONE ? KEY.up : 0;
       if (plan.flown < plan.len * 2) keys |= dirKey;

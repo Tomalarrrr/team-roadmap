@@ -691,7 +691,7 @@ describe('players placing their slugs', () => {
     expect(s.roundT).toBe(0);
   });
 
-  it('puts the slug on the seat nearest the click, then hands the next one to the other team', () => {
+  it('puts the slug where the click says, then hands the next one to the other team', () => {
     const s = newGame(5, people, 2, { placing: 'players' });
     const first = s.active;
     const at = placeSpot(s, 900, 50)!;
@@ -731,7 +731,7 @@ describe('players placing their slugs', () => {
     expect(apart(a)).toBe(true);
     // Off every mine's trigger.
     for (const g of a.slugs) for (const o of a.objs.filter((m) => m.kind === 'mine')) {
-      expect(Math.abs(px(g.x) - px(o.x)) + Math.abs(px(g.y) - px(o.y))).toBeGreaterThanOrEqual(78);
+      expect(Math.abs(px(g.x) - px(o.x)) + Math.abs(px(g.y) - px(o.y))).toBeGreaterThanOrEqual(60);
     }
     expect(hashOf(run())).toBe(hashOf(a));
   });
