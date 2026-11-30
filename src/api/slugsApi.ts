@@ -14,7 +14,8 @@
 import { generateGameCode } from '../utils/gameUtils';
 import { applyRoomEvent } from './swarmApi';
 import { bust, getServerTimestamp, proxyGet, proxyPut, proxyRemove, proxyTransaction } from './dbProxy';
-import { overLanes } from './lanes';
+import { overLanes, Refused } from './lanes';
+import type { Lane } from './lanes';
 
 export const SEATS = ['a', 'b', 'c', 'd', 'e', 'f'] as const;
 export type Seat = (typeof SEATS)[number];
@@ -79,6 +80,8 @@ const ROOM_CODE = /^[A-Z0-9]{4}$/;
 /** Swarm's, for the reasons given there: inside the silence a seat is given up after, and not shorter. */
 const LIVE_TIMEOUT_MS = 6000;
 
+const transact = <T>(path: string, updater: (current: T | null) => object | undefined) => proxyTransaction<T>(path, updater, overLanes);
+
 const roomPath = (code: string) => `slugs/${code}`;
 const matchPath = (code: string) => `slugs/${code}/m`;
 export const chunkKey = (index: number) => `c${index}`;
@@ -122,7 +125,7 @@ export async function createRoom(sessionId: string, name: string): Promise<strin
     const room: SlugsRoom = {
       m: { status: 'waiting', createdAt: Date.now(), seed: newSeed(), game: 0, players: { a: { sessionId, name } } },
     };
-    const result = await proxyTransaction<SlugsRoom>(roomPath(code), (current) => (current === null ? room : undefined));
+    const result = await transact<SlugsRoom>(roomPath(code), (current) => (current === null ? room : undefined));
     if (result.committed) {
       void cleanupStaleRooms();
       return code;
@@ -160,7 +163,7 @@ export async function joinRoom(code: string, sessionId: string, name: string): P
   // Typed by a person or read from a link, and it goes into the path of the request.
   if (!ROOM_CODE.test(code)) throw new Error('Room not found');
   let refusal = '';
-  const result = await proxyTransaction<SlugsMatch>(matchPath(code), (current) => {
+  const result = await transact<SlugsMatch>(matchPath(code), (current) => {
     refusal = 'Room not found';
     if (!current) return undefined;
     const held = seatOf(current, sessionId);
@@ -219,8 +222,8 @@ export function chunksIn(room: SlugsRoom, game: number, seat: Seat): Record<stri
  * rather than a shared function because the path is part of what that one is:
  * it opens `swarm/{code}` and its warnings say Swarm.
  */
-export function followRoom(code: string, onRoom: (room: SlugsRoom | null) => void, onEnd: () => void): () => void {
-  const source = new EventSource(bust(roomPath(code)));
+export function followRoom(code: string, lane: Lane, onRoom: (room: SlugsRoom | null) => void, onEnd: () => void): () => void {
+  const source = new EventSource(bust(roomPath(code), lane));
   let tree: unknown = null;
   let ended = false;
   const take = (kind: 'put' | 'patch') => (event: MessageEvent<string>) => {
@@ -258,13 +261,13 @@ export function putSeat(code: string, seat: Seat, state: SeatWrite): Promise<voi
   const path = `${roomPath(code)}/s/${seat}`;
   let copies = 0;
   return overLanes(async (lane) => {
-    const again = copies++ > 0;
+    copies++;
     try {
       await proxyPut(path, { ...state, at: getServerTimestamp() }, LIVE_TIMEOUT_MS, lane);
     } catch (err) {
-      // When the first copy landed and only its answer was lost, the rules refuse
-      // the second: the write it was built on is no longer the last.
-      if (!again || (await proxyGet<SlugsSeatState>(path, LIVE_TIMEOUT_MS, lane))?.seq !== state.seq) throw err;
+      // When one copy landed and its answer is late or lost, the rules refuse the
+      // others: the write they were built on is no longer the last.
+      if (!(err instanceof Refused) || copies === 1 || (await proxyGet<SlugsSeatState>(path, LIVE_TIMEOUT_MS, lane))?.seq !== state.seq) throw err;
     }
   });
 }
@@ -285,7 +288,7 @@ async function inLobby(
   change: (current: SlugsMatch, seat: Seat) => SlugsMatch | string
 ): Promise<void> {
   let refusal = '';
-  const result = await proxyTransaction<SlugsMatch>(matchPath(code), (current) => {
+  const result = await transact<SlugsMatch>(matchPath(code), (current) => {
     refusal = 'Room not found';
     const seat = current && seatOf(current, sessionId);
     if (!current || !seat) return undefined;
@@ -353,11 +356,11 @@ export async function startMatch(code: string, sessionId: string, seed: number):
   // The game before the one just ended is kept until now so that a client
   // still playing the end of it could read it; the one before that is let go.
   // Before the start, because the rules let a game's inputs go only between games.
-  const before = await proxyGet<SlugsMatch>(matchPath(code), LIVE_TIMEOUT_MS);
+  const before = await overLanes((lane) => proxyGet<SlugsMatch>(matchPath(code), LIVE_TIMEOUT_MS, lane));
   if (before && before.status !== 'playing' && before.game > 1) {
     await proxyRemove(`${roomPath(code)}/h/${gameKey(before.game - 1)}`).catch((err: unknown) => console.warn('[Slugs] Old inputs not removed:', err));
   }
-  const result = await proxyTransaction<SlugsMatch>(matchPath(code), (current) => {
+  const result = await transact<SlugsMatch>(matchPath(code), (current) => {
     refusal = 'Room not found';
     const seat = current && seatOf(current, sessionId);
     if (!current || !seat) return undefined;
@@ -402,7 +405,7 @@ export async function startMatch(code: string, sessionId: string, seed: number):
  * read from its own state; the game check lets only the first one land.
  */
 export async function recordResult(code: string, game: number, winner: Seat | 'draw'): Promise<void> {
-  await proxyTransaction<SlugsMatch>(matchPath(code), (current) => {
+  await transact<SlugsMatch>(matchPath(code), (current) => {
     if (!current || current.status !== 'playing' || current.game !== game) return undefined;
     return { ...current, status: 'finished', winner };
   });
@@ -432,9 +435,9 @@ export async function vacateSeat(code: string, seat: Seat, k: number): Promise<v
 }
 
 async function vacateOnce(code: string, seat: Seat, k: number): Promise<void> {
-  const stored = await proxyGet<SlugsSeatState>(`${roomPath(code)}/s/${seat}`, LIVE_TIMEOUT_MS);
+  const stored = await overLanes((lane) => proxyGet<SlugsSeatState>(`${roomPath(code)}/s/${seat}`, LIVE_TIMEOUT_MS, lane));
   let empty = false;
-  await proxyTransaction<SlugsMatch>(matchPath(code), (current) => {
+  await transact<SlugsMatch>(matchPath(code), (current) => {
     empty = false;
     if (!current || !current.players[seat]) return undefined;
     if (current.status === 'playing') {

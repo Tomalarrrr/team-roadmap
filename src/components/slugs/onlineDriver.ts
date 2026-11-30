@@ -15,6 +15,7 @@ import {
   vacateSeat,
 } from '../../api/slugsApi';
 import type { Seat, SlugsMatch, SlugsRoom } from '../../api/slugsApi';
+import { databaseUrl, noteStall } from '../../api/lanes';
 import type { Input, SlugEvent, SlugsState } from '../../slugsGameLogic';
 import { BEAT_LIVE_MS, POLL_LIVE_MS, silent, SILENT_LIVE_MS } from '../swarm/swarmSync';
 import type { Ear } from '../swarm/swarmSync';
@@ -28,6 +29,8 @@ const STREAM_FIRST_MS = 3000;
 const STREAM_GRACE_MS = 2000;
 const REFOLLOW_MS = 5000;
 const REFOLLOW_MAX_MS = 60_000;
+/** Vercel ends a held request at 300 s (its request log, 2026-11-30), so the next stream through it is opened before that. */
+const RENEW_MS = 280_000;
 /** Both seats write once a second, so a stream quiet for two beats may be dead: the room is read as well until it speaks. */
 const STREAM_LATE_MS = 2 * BEAT_LIVE_MS;
 /** Nothing heard from the room for this long is shown as a lost connection. */
@@ -60,6 +63,12 @@ export function rememberRoom(code: string | null) {
   } catch {
     // sessionStorage blocked (private browsing): rejoin by hand
   }
+}
+
+interface Stream {
+  stop: () => void;
+  at: number;
+  direct: boolean;
 }
 
 export interface OtherSeat {
@@ -119,8 +128,11 @@ export function onlineDriver(code: string, sessionId: string, match: SlugsMatch)
   let running = false;
   let pollTimer = 0;
   let pumpTimer = 0;
-  let unfollow: (() => void) | null = null;
-  let followedAt = 0;
+  let stream: Stream | null = null;
+  /** The stream that replaces the one above when it first speaks, so that nothing is missed between the two. */
+  let fresh: Stream | null = null;
+  let renewAt = 0;
+  let direct = false;
   let heardAt = 0;
   let followAt = 0;
   let refollow = REFOLLOW_MS;
@@ -162,40 +174,70 @@ export function onlineDriver(code: string, sessionId: string, match: SlugsMatch)
       .finally(() => fetching.delete(each));
   };
 
-  const follow = () => {
-    followedAt = performance.now();
-    unfollow = followRoom(
+  const follow = (): Stream => {
+    const made: Stream = { stop: () => {}, at: performance.now(), direct };
+    made.stop = followRoom(
       code,
+      direct ? 'direct' : 'same-origin',
       (next) => {
         if (!running) return;
+        if (made === fresh) {
+          stream?.stop();
+          stream = made;
+          fresh = null;
+        }
         heardAt = performance.now();
         refollow = REFOLLOW_MS;
         take(next);
         pump();
       },
       () => {
-        if (running) dropStream(heardAt === 0);
+        if (!running) return;
+        if (made === fresh) fresh = null;
+        else {
+          noteStall(`Room stream ended (${made.direct ? 'direct' : 'same-origin'}) after ${Math.round(performance.now() - made.at)} ms`);
+          dropStream(heardAt === 0);
+        }
       }
     );
+    return made;
   };
 
   const dropStream = (neverDelivered: boolean) => {
-    unfollow?.();
-    unfollow = null;
+    stream?.stop();
     heardAt = 0;
+    stream = fresh;
+    fresh = null;
+    if (stream) return;
+    direct = !direct && databaseUrl() !== undefined;
     followAt = performance.now() + (neverDelivered ? refollow : 0);
     if (neverDelivered) refollow = Math.min(refollow * 2, REFOLLOW_MAX_MS);
   };
 
-  const poll = async () => {
-    const now = performance.now();
-    if (unfollow && (heardAt ? now - heardAt > BEAT_LIVE_MS * 2 + STREAM_GRACE_MS : now - followedAt > STREAM_FIRST_MS)) {
-      console.warn(heardAt ? '[Slugs] Room stream went quiet; reading the room instead' : '[Slugs] Room stream sent nothing; reading the room instead');
+  /** Keep the stream going: replaced before Vercel ends it, and dropped for the other route when it goes quiet. */
+  const tend = (now: number) => {
+    if (fresh && now - fresh.at > STREAM_FIRST_MS) {
+      fresh.stop();
+      fresh = null;
+    }
+    if (stream && (heardAt ? now - heardAt > BEAT_LIVE_MS * 2 + STREAM_GRACE_MS : now - stream.at > STREAM_FIRST_MS)) {
+      const what = heardAt ? `went quiet for ${Math.round(now - heardAt)} ms` : 'sent nothing';
+      noteStall(`Room stream (${stream.direct ? 'direct' : 'same-origin'}) ${what}; reading the room instead`);
       dropStream(heardAt === 0);
     }
-    if (!unfollow && now >= followAt && typeof EventSource !== 'undefined') follow();
+    if (typeof EventSource === 'undefined') return;
+    if (!stream) {
+      if (now >= followAt) stream = follow();
+    } else if (!stream.direct && now - stream.at > RENEW_MS && now >= renewAt) {
+      renewAt = now + REFOLLOW_MS;
+      fresh = follow();
+    }
+  };
+
+  const poll = async () => {
+    tend(performance.now());
     const heardBefore = heardAt;
-    if (!heardAt || now - heardAt > STREAM_LATE_MS) {
+    if (!heardAt || performance.now() - heardAt > STREAM_LATE_MS) {
       try {
         const next = await getRoom(code);
         if (!running) return;
@@ -274,8 +316,9 @@ export function onlineDriver(code: string, sessionId: string, match: SlugsMatch)
     running = false;
     window.clearTimeout(pollTimer);
     window.clearInterval(pumpTimer);
-    unfollow?.();
-    unfollow = null;
+    stream?.stop();
+    fresh?.stop();
+    stream = fresh = null;
     heardAt = 0;
   };
 
