@@ -199,7 +199,7 @@ describe('what a player is told', () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
-  it('names the other player as reconnecting when their writes stop, and not before 4 s', async () => {
+  it('names the other player as stalled when their writes stop, and not before 4 s', async () => {
     const { driver, run, at } = await client();
     await run(3000);
     expect(driver.status().others[0].state).toBe('here');
@@ -207,7 +207,7 @@ describe('what a player is told', () => {
     await run(3500);
     expect(driver.status().others[0].state).toBe('here');
     await run(8000);
-    expect(driver.status().others[0].state).toBe('reconnecting');
+    expect(driver.status().others[0].state).toBe('stalled');
     expect(driver.status().link).toBe('connected');
     driver.dispose();
   });

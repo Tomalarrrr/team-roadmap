@@ -12,6 +12,7 @@ import type { MapDesignId } from '../../slugsMaps';
 import type { GameDriver } from './driver';
 import { localDriver } from './localDriver';
 import { ICON_PX, iconOf, paintMapThumb, PORTRAIT_PX, portraitOf, THUMB_H, THUMB_W } from './menuArt';
+import { netNote, spokenNote } from './netNote';
 import type { OnlineDriver, OnlineStatus } from './onlineDriver';
 import { THEMES, THEME_IDS } from './slugThemes';
 import { tallyEvents, type Tally } from './slugsTally';
@@ -264,7 +265,7 @@ const CLOCK_LATE = 5;
 const Clock = memo(function Clock({ seconds }: { seconds: number }) {
   const late = seconds <= CLOCK_LATE;
   return (
-    <span className={`${styles.clock} ${late ? styles.clockLate : ''}`} aria-label={`${seconds} seconds left in the turn`}>
+    <span className={`${styles.clock} ${late ? styles.clockLate : ''}`} role="timer" aria-label={`${seconds} seconds left in the turn`}>
       {seconds}
     </span>
   );
@@ -503,16 +504,6 @@ interface Controls {
 /** How often an online match's connection and the other seats are looked at for the readouts. */
 const NET_EVERY_MS = 500;
 
-/** `teams`: a match of two ends when one person goes; with more, the computer takes the team over. */
-function onlineNote(net: OnlineStatus, teams: number): string | null {
-  if (net.link === 'lost') return 'Connection lost, trying again';
-  const away = net.others.find((o) => o.state === 'reconnecting');
-  if (away) return `${away.name} is reconnecting: ${away.secondsLeft}s before ${teams > 2 ? 'the computer takes their team' : 'they forfeit'}`;
-  const left = net.others.find((o) => o.state === 'left');
-  if (left && !net.result) return `${left.name} left: the computer plays their team`;
-  return null;
-}
-
 const noMouseFocus = (e: React.MouseEvent) => e.preventDefault();
 
 function Battle({
@@ -584,8 +575,33 @@ function Battle({
   // Played here against two or more computers, a player whose teams are all out would otherwise
   // watch the computers finish it with nothing to do; online, the match is everyone's and plays on.
   const knockedOut = Boolean(!match.online && hud && !hud.over && match.driver.mine.length > 0 && match.driver.mine.every((i) => hud.teams[i].out));
-  const over = Boolean(hud?.over || forfeit || knockedOut);
-  const note = net && hud && onlineNote(net, hud.teams.length);
+  const ended = Boolean(net?.result?.ended);
+  const over = Boolean(hud?.over || forfeit || ended || knockedOut);
+  const note = net && hud ? netNote(net, hud.teams.length) : null;
+  const goable = net && !over ? net.others.find((o) => o.mayGo) : undefined;
+  const [askGo, setAskGo] = useState(false);
+  const [goError, setGoError] = useState('');
+  // They came back, or the match ended, while the question was open.
+  const asking = askGo && goable !== undefined && !leaving;
+  useEffect(() => {
+    if (!goable) setAskGo(false);
+  }, [goable]);
+  const askToGo = useCallback(() => {
+    controls.current.held = 0;
+    setGoError('');
+    setWeaponsOpen(false);
+    setHelpOpen(false);
+    setAskGo(true);
+  }, []);
+  const goOn = () => {
+    match.online!.goOnWithout(goable!.seat).then(
+      () => setAskGo(false),
+      (err: Error) => {
+        console.warn('[Slugs] Could not go on without the stalled seat:', err);
+        setGoError('That did not get through. Try again.');
+      }
+    );
+  };
 
   // Said once at the top when it changes, then gone: the slug's own label and the aim line carry the rest.
   const [flash, setFlash] = useState<{ text: string; n: number; ms: number } | null>(null);
@@ -748,8 +764,18 @@ function Battle({
       if (e.type === 'keyup') return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       // A question on screen takes the keyboard: its buttons answer Enter and Space, and nothing moves behind it.
-      if (leaving) {
-        if (e.key === 'Escape') onKeepPlaying();
+      if (leaving || asking) {
+        if (e.key === 'Escape') {
+          if (leaving) onKeepPlaying();
+          else setAskGo(false);
+        }
+        if (e.key === 'Tab') {
+          // Kept to the question's own buttons: what is behind it cannot be used yet.
+          e.preventDefault();
+          const buttons = [...battleEl.current!.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button')];
+          const at = buttons.indexOf(document.activeElement as HTMLButtonElement) + (e.shiftKey ? -1 : 1);
+          buttons[(at + buttons.length) % buttons.length].focus();
+        }
         return;
       }
       // So does the end card: Rematch and the way out answer Enter, Space and Tab as on any page, and Esc goes back to setup.
@@ -791,7 +817,10 @@ function Battle({
         return;
       }
       if (e.repeat) return;
-      if (e.key === 'Enter' || e.key === 'Backspace') {
+      if ((e.key === 'e' || e.key === 'E') && goable) {
+        e.preventDefault();
+        askToGo();
+      } else if (e.key === 'Enter' || e.key === 'Backspace') {
         e.preventDefault();
         jumpKey(e.key);
       } else if (e.key >= '1' && e.key <= '5') {
@@ -819,7 +848,7 @@ function Battle({
       window.removeEventListener('keyup', onKey, true);
       window.removeEventListener('blur', onBlur);
     };
-  }, [act, jumpKey, pick, cursor, leaving, over, weaponsOpen, helpOpen, toggleWeapons, toggleHelp, onAskLeave, onKeepPlaying, onSetup, match.online]);
+  }, [act, jumpKey, pick, cursor, leaving, asking, goable, askToGo, over, weaponsOpen, helpOpen, toggleWeapons, toggleHelp, onAskLeave, onKeepPlaying, onSetup, match.online]);
 
   const hold = (bit: number) => ({
     onPointerDown: (e: React.PointerEvent) => {
@@ -858,6 +887,7 @@ function Battle({
   if (hud && over) {
     endTitle = forfeit
       ? `${net!.others.filter((o) => o.state === 'left').map((o) => o.name).join(' and ')} left the match${forfeit.mine ? ': you win' : ''}`
+      : ended ? 'The match was ended over a stalled connection: nobody wins'
       : knockedOut ? (match.driver.mine.length > 1 ? 'Your teams are out' : 'Your team is out')
       : hud.winner ? `${hud.winner} wins` : 'Nobody is left: a draw';
   }
@@ -866,6 +896,12 @@ function Battle({
     <div ref={battleEl} className={styles.battle}>
       <div ref={fieldRef} className={styles.field} />
       {loadError && <div className={styles.centreNote} role="alert">{loadError}</div>}
+
+      {/* Always here: a reader announces a change to a region it knows, and may miss one that arrives already filled. */}
+      <div className={styles.spoken} role="status">
+        {over ? '' : spokenNote(note)}
+        {goable && ` You can press E to ${hud && hud.teams.length > 2 ? `let the computer play for ${goable.name}` : 'end the match with no winner'}, or keep waiting.`}
+      </div>
 
       <div ref={topRef} className={styles.topBar}>
         {hud && !over && (
@@ -887,7 +923,13 @@ function Battle({
             )}
             {hud.boost !== 0 && <span className={styles.note}>{boostNames(hud.boost)} on until the next turn</span>}
             {hud.sudden && <span className={styles.note}>Sudden death: the water rises each turn</span>}
-            {note && <span className={styles.note} role="status">{note}</span>}
+            {note && <span className={`${styles.note} ${styles.netNote}`} aria-hidden>{note}</span>}
+            {goable && (
+              <button className={`${styles.note} ${styles.netNote} ${styles.goBtn}`} onClick={askToGo} aria-keyshortcuts="E">
+                {hud.teams.length > 2 ? `Let the computer play for ${goable.name}` : 'End the match'}
+                <span className={styles.goKey}> (E)</span>
+              </button>
+            )}
           </>
         )}
       </div>
@@ -972,6 +1014,23 @@ function Battle({
           <div className={styles.buttonRow}>
             <button className={styles.secondaryBtn} onClick={onKeepPlaying} autoFocus>Keep playing</button>
             <button className={styles.primaryBtn} onClick={onLeave}>Leave</button>
+          </div>
+        </div>
+      )}
+
+      {asking && hud && (
+        <div className={styles.centre} role="alertdialog" aria-modal aria-labelledby="slugs-go" aria-describedby="slugs-go-why">
+          <span id="slugs-go" className={styles.centreTitle}>
+            {hud.teams.length > 2 ? `Let the computer play for ${goable.name}?` : 'End the match?'}
+          </span>
+          <span id="slugs-go-why" className={styles.goWhy}>
+            {goable.name} has not been heard from for over 90 seconds.{' '}
+            {hud.teams.length > 2 ? 'They cannot take their team back in this match.' : 'Nobody wins.'}
+          </span>
+          {goError && <span className={styles.goWhy} role="alert">{goError}</span>}
+          <div className={styles.buttonRow}>
+            <button className={styles.secondaryBtn} onClick={() => setAskGo(false)} autoFocus>Keep waiting</button>
+            <button className={styles.primaryBtn} onClick={goOn}>{hud.teams.length > 2 ? 'Computer plays' : 'End the match'}</button>
           </div>
         </div>
       )}

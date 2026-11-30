@@ -217,7 +217,9 @@ export function SlugsLobby({ onStart, onBack, inviteCode, choices, onChoices }: 
         for (const other of SEATS) {
           if (other === seat || !next.m.players[other]) continue;
           const ear = (ears[other] ??= { seq: undefined, at: now, playing: false });
-          if (silent(ear, true, next.s?.[other]?.seq, next.m.status === 'playing', now)) {
+          const quiet = silent(ear, true, next.s?.[other]?.seq, next.m.status === 'playing', now);
+          // In a match a silent seat may only have a stalled connection; the players in it decide (onlineDriver).
+          if (quiet && next.m.status !== 'playing') {
             vacateSeat(code, other, 0).catch((err) => console.warn('[Slugs] Could not release the silent seat:', err));
           }
           heard[other] = now - ear.at < BEAT_IDLE_MS * 2;

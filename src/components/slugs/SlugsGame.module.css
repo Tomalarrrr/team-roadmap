@@ -411,6 +411,35 @@ button.note {
 
 button.note:hover { background: var(--plate-hover); }
 
+/* Wraps where a note is cut short: cut off, it would not say that nothing is lost. */
+.netNote {
+  height: auto;
+  min-height: 28px;
+  padding: 4px 12px;
+  line-height: 20px;
+  white-space: normal;
+  text-align: center;
+  text-wrap: balance;
+}
+
+.battle .goBtn { min-height: 44px; }
+
+.goWhy {
+  max-width: 36ch;
+  font-size: 14px;
+  line-height: 20px;
+  text-align: center;
+}
+
+.spoken {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 /* Comes in over the same 120 ms as every plate, and fades out so a reader caught mid-word sees it going.
    Taken out of the strip's measured height, so labels near the top don't hop down and back each time one
    passes. It sits under any note that holds for the turn, and on the top line when there is none. */
@@ -748,7 +777,11 @@ button.note:hover { background: var(--plate-hover); }
 }
 
 @media (pointer: coarse) {
-  .panelKeys { display: none; }
+  .panelKeys,
+  .goKey { display: none; }
+
+  .battle .centre .secondaryBtn,
+  .battle .centre .primaryBtn { height: 44px; }
 
   /* The readouts sit above the thumbs; the pads take the two bottom corners. */
   .bottomBar {

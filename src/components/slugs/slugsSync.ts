@@ -675,7 +675,10 @@ export function takeRoom(ls: Lockstep, room: SlugsRoom): Seat[] {
   if (room.m.game === ls.game && room.m.out) {
     for (const seat of ls.seats) {
       const from = room.m.out[seat];
-      if (from !== undefined && ls.out[seat] === undefined) ls.out[seat] = from;
+      if (from === undefined || ls.out[seat] !== undefined) continue;
+      ls.out[seat] = from;
+      // This seat, cut off, had played on past what the others have of it.
+      if (ls.state.tick > from) rerun(ls);
     }
   }
   for (const seat of ls.seats) {
@@ -921,7 +924,9 @@ export function frame(ls: Lockstep, now: number, input: Input): SlugsState {
     rate = lag < buffer ? 0.8 : lag > 2 * buffer ? 1.5 : 1;
   }
   ls.budget = Math.min(ls.budget + (elapsed / TICK_MS) * rate, FRAME_MOST);
-  if (horizon(ls) - state.tick > CATCH_UP_FROM) ls.budget = CATCH_UP_MOST;
+  // Only as far as the furthest promise: run past it, what is left over would be this seat's own turn.
+  const behindBy = horizon(ls) - state.tick;
+  if (behindBy > CATCH_UP_FROM) ls.budget = Math.min(CATCH_UP_MOST, behindBy);
 
   while (ls.budget >= 1 && canStep(ls)) {
     step(ls);
@@ -937,6 +942,19 @@ export function frame(ls: Lockstep, now: number, input: Input): SlugsState {
   ls.state.events = ls.pending;
   ls.pending = [];
   return ls.state;
+}
+
+/** Stand still: the time until the next frame that runs is not owed, and nothing pressed meanwhile is recorded. */
+export function hold(ls: Lockstep): SlugsState {
+  ls.clock = null;
+  ls.state.events = ls.pending;
+  ls.pending = [];
+  return ls.state;
+}
+
+/** Whether the next tick waits on a person and every promise the room holds has been run. */
+export function atEnd(ls: Lockstep): boolean {
+  return waitsOn(ls) !== null && ls.state.tick >= horizon(ls);
 }
 
 /** The result as this client's own state has it: a seat, 'draw', or null while the match is on. */

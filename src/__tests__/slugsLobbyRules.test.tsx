@@ -16,6 +16,7 @@ vi.mock('../api/slugsApi', async (actual) => ({
   putSeat: vi.fn(async () => {}),
   setSettings: vi.fn(async () => {}),
   setReady: vi.fn(async () => {}),
+  vacateSeat: vi.fn(async () => {}),
 }));
 
 const api = await import('../api/slugsApi');
@@ -148,5 +149,31 @@ describe('an invite link', () => {
     await open('session-b', lobby(stamped('perTeam=2')), 'QX7Z', false);
     expect(api.joinRoom).toHaveBeenCalledTimes(1);
     expect(api.joinRoom).toHaveBeenCalledWith('K2PD', 'session-b', 'Player');
+  });
+});
+
+describe('a seat silent for over 90 seconds, seen from the lobby', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.mocked(api.vacateSeat).mockClear();
+  });
+  afterEach(() => vi.useRealTimers());
+
+  const wait = () => act(async () => {
+    await vi.advanceTimersByTimeAsync(95_000);
+  });
+
+  it('is freed between games', async () => {
+    await open('session-a', lobby(stamped('')));
+    await wait();
+    expect(vi.mocked(api.vacateSeat).mock.calls[0].slice(0, 2)).toEqual(['QX7Z', 'b']);
+  });
+
+  it('is left alone while a match is on', async () => {
+    const { m } = lobby(stamped(''));
+    const players = { ...m.players, c: { sessionId: 'session-c', name: 'Cat' } };
+    await open('session-a', { m: { ...m, status: 'playing', game: 1, players, out: { a: 5 } } });
+    await wait();
+    expect(api.vacateSeat).not.toHaveBeenCalled();
   });
 });
