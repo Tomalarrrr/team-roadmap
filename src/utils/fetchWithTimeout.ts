@@ -15,9 +15,28 @@ export async function fetchWithTimeout(
   timeoutMs = 12_000
 ): Promise<Response> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(input, { ...init, signal: controller.signal });
+    const res = await fetch(input, { ...init, signal: controller.signal });
+    if (!res.body) return res;
+    // The body is read here because a connection can stall after the headers.
+    // Each piece restarts the clock, so a large answer on a slow line still lands.
+    const reader = res.body.getReader();
+    const pieces: Uint8Array[] = [];
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      pieces.push(value);
+      clearTimeout(timer);
+      timer = setTimeout(() => controller.abort(), timeoutMs);
+    }
+    const body = new Uint8Array(pieces.reduce((bytes, piece) => bytes + piece.length, 0));
+    let at = 0;
+    for (const piece of pieces) {
+      body.set(piece, at);
+      at += piece.length;
+    }
+    return new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers });
   } catch (err) {
     // Normalize the abort into a clearer error for callers/logs.
     if (err instanceof DOMException && err.name === 'AbortError') {

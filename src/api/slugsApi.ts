@@ -119,11 +119,11 @@ export function teamSeats(match: Pick<SlugsMatch, 'players' | 'cpu'>): Seat[] {
 
 const peopleIn = (match: Pick<SlugsMatch, 'players'>) => SEATS.filter((seat) => match.players[seat]).length;
 
-export async function createRoom(sessionId: string, name: string): Promise<string> {
+export async function createRoom(sessionId: string, name: string, set: string): Promise<string> {
   for (let attempt = 0; attempt < 5; attempt++) {
     const code = generateGameCode();
     const room: SlugsRoom = {
-      m: { status: 'waiting', createdAt: Date.now(), seed: newSeed(), game: 0, players: { a: { sessionId, name } } },
+      m: { status: 'waiting', createdAt: Date.now(), seed: newSeed(), game: 0, players: { a: { sessionId, name } }, set },
     };
     const result = await transact<SlugsRoom>(roomPath(code), (current) => (current === null ? room : undefined));
     if (result.committed) {

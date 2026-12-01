@@ -38,10 +38,21 @@
   // claims control for the first time and a reload is unnecessary.
   var hadController = !!navigator.serviceWorker.controller;
   var refreshing = false;
-  navigator.serviceWorker.addEventListener('controllerchange', function() {
-    if (!hadController || refreshing || window.__reloading) return;
+  var waitingForLock = false;
+  function refresh() {
+    if (refreshing || window.__reloading) return;
     refreshing = true;
     location.reload();
+  }
+  // A reload locks the roadmap and ends a game in progress, so an unlocked page
+  // takes the new build once it is locked again (App.tsx), or on its next load.
+  navigator.serviceWorker.addEventListener('controllerchange', function() {
+    if (!hadController) return;
+    if (document.documentElement.dataset.unlocked === 'true') waitingForLock = true;
+    else refresh();
+  });
+  window.addEventListener('roadmap-locked', function() {
+    if (waitingForLock) refresh();
   });
 
   // The roadmap relocks on every reload, so once the page is up a file that fails

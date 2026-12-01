@@ -10,7 +10,8 @@
 //    the latency is acceptable.
 
 import { fetchWithTimeout, sleep, jitter } from '../utils/fetchWithTimeout';
-import { databaseUrl, Refused } from './lanes';
+import { answerOf } from './answer';
+import { databaseUrl } from './lanes';
 import type { Lane, overLanes } from './lanes';
 
 export type Unsubscribe = () => void;
@@ -35,9 +36,6 @@ export function getServerTimestamp(): object {
 const urlOf = (path: string, lane?: Lane) => (lane === 'direct' ? `${databaseUrl()}/${path}.json` : `${PROXY_BASE}/${path}`);
 const credentialsOf = (lane?: Lane) => (lane === 'direct' ? 'omit' : lane);
 
-/** What went wrong, as a Refused when the database's rules said no. */
-const failure = (what: string, status: number) => new (status === 401 ? Refused : Error)(`${what} failed: ${status}`);
-
 // Corporate proxies (Imprivata) cache GET responses even when we send
 // `Cache-Control: no-store`. That poisons the ETag transaction below: the
 // client reads a *stale* ETag, so every conditional PUT returns 412, the retry
@@ -51,9 +49,7 @@ export function bust(path: string, lane?: Lane): string {
 
 export async function proxyGet<T = unknown>(path: string, timeoutMs = REQUEST_TIMEOUT_MS, lane?: Lane): Promise<T | null> {
   const res = await fetchWithTimeout(bust(path, lane), { method: 'GET', cache: 'no-store', credentials: credentialsOf(lane) }, timeoutMs);
-  if (!res.ok) throw failure(`GET ${path}`, res.status);
-  const text = await res.text();
-  return text && text !== 'null' ? (JSON.parse(text) as T) : null;
+  return answerOf<T>(res, `GET ${path}`);
 }
 
 export async function proxyGetWithEtag<T = unknown>(path: string, lane?: Lane): Promise<{ value: T | null; etag: string }> {
@@ -63,11 +59,7 @@ export async function proxyGetWithEtag<T = unknown>(path: string, lane?: Lane): 
     cache: 'no-store',
     credentials: credentialsOf(lane),
   }, REQUEST_TIMEOUT_MS);
-  if (!res.ok) throw failure(`GET ${path} (etag)`, res.status);
-  const etag = res.headers.get('ETag') ?? '';
-  const text = await res.text();
-  const value = text && text !== 'null' ? (JSON.parse(text) as T) : null;
-  return { value, etag };
+  return { value: await answerOf<T>(res, `GET ${path} (etag)`), etag: res.headers.get('ETag') ?? '' };
 }
 
 /** Unconditional overwrite, for a node only one client ever writes. */
@@ -78,12 +70,12 @@ export async function proxyPut(path: string, value: object | string, timeoutMs =
     body: JSON.stringify(value),
     credentials: credentialsOf(lane),
   }, timeoutMs);
-  if (!res.ok) throw failure(`PUT ${path}`, res.status);
+  await answerOf(res, `PUT ${path}`);
 }
 
 export async function proxyRemove(path: string): Promise<void> {
   const res = await fetchWithTimeout(`${PROXY_BASE}/${path}`, { method: 'DELETE' }, REQUEST_TIMEOUT_MS);
-  if (!res.ok) throw new Error(`DELETE ${path} failed: ${res.status}`);
+  await answerOf(res, `DELETE ${path}`);
 }
 
 export interface TxnResult<T> {
@@ -124,11 +116,9 @@ export async function proxyTransaction<T>(
       body: JSON.stringify(next),
       credentials: credentialsOf(lane),
     }, REQUEST_TIMEOUT_MS);
-    if (res.ok) {
-      return { committed: true, snapshot: next as T };
-    }
     if (res.status !== 412) {
-      throw new Error(`Transaction PUT ${path} failed: ${res.status}`);
+      await answerOf(res, `Transaction PUT ${path}`);
+      return { committed: true, snapshot: next as T };
     }
     // 412 Precondition Failed → value changed under us. Back off (exponential,
     // capped, jittered) before re-reading so concurrent writers don't hammer

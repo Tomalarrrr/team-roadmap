@@ -17,6 +17,9 @@ let reply: (request: Sent) => Reply;
 /** A fresh copy of the request code, which remembers the connection that last answered. */
 let api: typeof import('../api/slugsApi');
 
+/** The rules' refusal. A web filter sends 401 too, but not these words. */
+const DENIED: Reply = { status: 401, body: { error: 'Permission denied' } };
+
 const write = (seq: number) => ({ seq, game: 1, k: 10, n: 0, in: '' });
 
 beforeEach(async () => {
@@ -134,17 +137,29 @@ describe('a request on a connection that has died', () => {
 
 describe('a seat write the rules refuse', () => {
   it('is reported at once and not tried on the other connection', async () => {
-    reply = () => ({ status: 401 });
+    reply = () => (DENIED);
     const end = await timed(api.putSeat('QX7Z', 'a', write(1)));
     await vi.advanceTimersByTimeAsync(10_000);
     expect(end.error?.message).toContain('401');
     expect(sent.map((s) => s.method)).toEqual(['PUT']);
   });
 
+  it('is not one when a web filter sent the 401: the other ways are tried', async () => {
+    reply = (r) => (r.lane === 'direct' ? { status: 200 } : { status: 401, body: 'Sign in to the filter' });
+    vi.stubEnv('PROD', true);
+    vi.stubEnv('VITE_FIREBASE_DATABASE_URL', DATABASE);
+    vi.resetModules();
+    api = await import('../api/slugsApi');
+    const end = await timed(api.putSeat('QX7Z', 'a', write(1)));
+    expect(end.error).toBeUndefined();
+    expect(end.ms).toBeLessThanOrEqual(1300);
+    expect(lanes()).toContain('direct');
+  });
+
   it('counts as landed when the refused copy follows one that landed with its answer lost', async () => {
     reply = (r) => {
       if (r.lane === 'same-origin') return 'silence';
-      return r.method === 'PUT' ? { status: 401 } : { status: 200, body: { ...write(7), at: 1 } };
+      return r.method === 'PUT' ? DENIED : { status: 200, body: { ...write(7), at: 1 } };
     };
     const end = await timed(api.putSeat('QX7Z', 'a', write(7)));
     expect(end.error).toBeUndefined();
@@ -154,7 +169,7 @@ describe('a seat write the rules refuse', () => {
   it('is still a refusal when the room holds some other write', async () => {
     reply = (r) => {
       if (r.lane === 'same-origin') return 'silence';
-      return r.method === 'PUT' ? { status: 401 } : { status: 200, body: { ...write(6), at: 1 } };
+      return r.method === 'PUT' ? DENIED : { status: 200, body: { ...write(6), at: 1 } };
     };
     expect((await timed(api.putSeat('QX7Z', 'a', write(7)))).error).toBeInstanceOf(Error);
   });
@@ -315,7 +330,7 @@ describe('when nothing gets through to the site', () => {
   });
 
   it('reports a refusal from the database at once, without waiting for the site', async () => {
-    reply = (r) => (viaSite(r) ? 'silence' : r.method === 'PUT' ? { status: 401 } : { status: 200, body: { ...write(6), at: 1 } });
+    reply = (r) => (viaSite(r) ? 'silence' : r.method === 'PUT' ? DENIED : { status: 200, body: { ...write(6), at: 1 } });
     const end = await timed(api.putSeat('QX7Z', 'a', write(7)));
     expect(end.error?.message).toContain('401');
     expect(end.ms).toBeLessThanOrEqual(1300);
@@ -324,10 +339,10 @@ describe('when nothing gets through to the site', () => {
   it('counts a write as landed when the first copy is refused because a later one got there', async () => {
     // The first copy is slow to be refused, the database slower to say that it took the other.
     const usual = fetch;
-    const later = (ms: number, status: number) => new Promise<Response>((done) => setTimeout(() => done(new Response('null', { status })), ms));
+    const later = (ms: number, status: number, body = 'null') => new Promise<Response>((done) => setTimeout(() => done(new Response(body, { status })), ms));
     vi.stubGlobal('fetch', (url: string, init: RequestInit) => {
       if (init.method !== 'PUT' || init.credentials === 'omit') return init.method === 'PUT' && url.startsWith(DATABASE) ? later(3000, 200) : usual(url, init);
-      return later(2000, 401);
+      return later(2000, 401, JSON.stringify({ error: 'Permission denied' }));
     });
     reply = (r) => (r.method === 'PUT' ? 'silence' : { status: 200, body: { ...write(7), at: 1 } });
     const end = await timed(api.putSeat('QX7Z', 'a', write(7)));

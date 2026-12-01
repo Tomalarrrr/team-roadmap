@@ -3,6 +3,10 @@
 const CACHE_VERSION = '__BUILD_TIME__';
 const CACHE_NAME = `roadmap-${CACHE_VERSION}`;
 
+// No file but the app itself is a page, so one is a filter's, and would be served
+// from the cache after the filter had stopped.
+const isPage = (response) => (response.headers.get('Content-Type') || '').startsWith('text/html');
+
 // Install: skip waiting to activate immediately
 self.addEventListener('install', () => {
   self.skipWaiting();
@@ -55,9 +59,16 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       fetch(request)
         .then((response) => {
-          // Cache the fresh HTML for offline fallback
-          const clone = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
+          // Cache the fresh HTML for offline fallback, if it is the app: a network
+          // filter or a sign-in page can answer in its place
+          if (response.ok && !response.redirected) {
+            const clone = response.clone();
+            event.waitUntil(
+              clone.clone().text().then((html) =>
+                html.includes('id="root"') ? caches.open(CACHE_NAME).then((cache) => cache.put(request, clone)) : undefined
+              )
+            );
+          }
           return response;
         })
         // Offline: try the exact URL, then fall back to the app shell. Use
@@ -74,6 +85,9 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       fetch(request)
         .then((response) => {
+          // As a failed request it can be made again. Safari keeps a script
+          // answered by a page as broken until the next reload.
+          if (response.ok && isPage(response)) return Response.error();
           if (response.ok) {
             const clone = response.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
@@ -97,7 +111,7 @@ self.addEventListener('fetch', (event) => {
     caches.match(request).then((cached) => {
       if (cached) return cached;
       return fetch(request).then((response) => {
-        if (response.ok) {
+        if (response.ok && !isPage(response)) {
           const clone = response.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
         }

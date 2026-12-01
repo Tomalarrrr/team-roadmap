@@ -27,6 +27,7 @@ import {
   isLegacyArrayFormat,
 } from '../utils/firebaseConversions';
 import { markFirebaseActivity } from '../firebase';
+import { answerOf } from './answer';
 import { fetchWithTimeout, jitter } from '../utils/fetchWithTimeout';
 
 export type Unsubscribe = () => void;
@@ -35,8 +36,9 @@ export type Unsubscribe = () => void;
 const POLL_INTERVAL_MS = 5_000;
 /** Slow poll cadence used while the tab is hidden — keeps connection alive without burning battery. */
 const HIDDEN_POLL_INTERVAL_MS = 60_000;
-/** Upper bound for exponential backoff after consecutive poll failures (flaky VPN). */
-const MAX_POLL_BACKOFF_MS = 60_000;
+/** First wait after a failed poll, doubling with each one after it. */
+const RETRY_POLL_MS = 1_000;
+const MAX_RETRY_POLL_MS = 30_000;
 /** Per-request timeout — a hung VPN connection must not stall the poll loop. */
 const REQUEST_TIMEOUT_MS = 12_000;
 
@@ -44,27 +46,20 @@ const PROXY_BASE = '/api/db';
 
 // ---------- Low-level fetch helpers ----------
 
-async function proxyFetch(path: string, init?: RequestInit): Promise<Response> {
+// Browsers refuse a keepalive request over 64 KB, counted across all in flight.
+const KEEPALIVE_MAX_CHARS = 20_000;
+
+async function proxyWrite(method: 'PUT' | 'PATCH', path: string, value: unknown): Promise<void> {
   const url = `${PROXY_BASE}/${path.replace(/^\/+/, '')}`;
+  const body = JSON.stringify(value);
   const response = await fetchWithTimeout(url, {
-    ...init,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(init?.headers || {}),
-    },
+    method,
+    body,
+    // Lets a save finish after its tab is closed.
+    keepalive: body.length < KEEPALIVE_MAX_CHARS,
+    headers: { 'Content-Type': 'application/json' },
   }, REQUEST_TIMEOUT_MS);
-  if (!response.ok) {
-    let detail = '';
-    try {
-      detail = (await response.json())?.error ?? '';
-    } catch {
-      // ignore
-    }
-    throw new Error(
-      `Proxy ${init?.method ?? 'GET'} ${path} failed: ${response.status}${detail ? ` (${detail})` : ''}`
-    );
-  }
-  return response;
+  await answerOf(response, `Proxy ${method} ${path}`);
 }
 
 /**
@@ -95,18 +90,15 @@ async function proxyGetConditional(
   if (res.status === 304) {
     return { notModified: true, etag, raw: null };
   }
-  if (!res.ok) {
-    throw new Error(`Proxy GET ${path} failed: ${res.status}`);
-  }
-  return { notModified: false, etag: res.headers.get('ETag') ?? null, raw: await res.json() };
+  return { notModified: false, raw: await answerOf(res, `Proxy GET ${path}`), etag: res.headers.get('ETag') };
 }
 
 async function proxyPut(path: string, value: unknown): Promise<void> {
-  await proxyFetch(path, { method: 'PUT', body: JSON.stringify(value) });
+  await proxyWrite('PUT', path, value);
 }
 
 async function proxyPatch(path: string, value: unknown): Promise<void> {
-  await proxyFetch(path, { method: 'PATCH', body: JSON.stringify(value) });
+  await proxyWrite('PATCH', path, value);
 }
 
 // ---------- Internal connection-state pub/sub ----------
@@ -138,16 +130,21 @@ function setConnectionState(next: boolean) {
 
 // ---------- Public read API ----------
 
+/** Set by the current subscription, for `forceReconnect`. */
+let pollInFull: (() => void) | null = null;
+
 /**
  * Polling-based replacement for Firebase's onValue subscription.
  *
- * Calls `onData` whenever a fetched snapshot differs from the last one we
- * delivered, and `onError` on each poll failure (the caller decides how to
- * react). Pauses polling while the tab is hidden to save bandwidth / Vercel
- * invocations; resumes immediately when the tab regains focus.
+ * Calls `onData` whenever a fetched snapshot differs from the last one it took,
+ * and `onError` on each poll failure. It keeps polling until unsubscribed, so
+ * the caller has nothing to restart. `onData` returns false to turn a snapshot
+ * away, and the next poll then fetches and delivers it again. Polls slowly
+ * while the tab is hidden to save bandwidth / Vercel invocations; resumes
+ * immediately when the tab regains focus.
  */
 export function subscribeToRoadmap(
-  onData: (data: RoadmapData) => void,
+  onData: (data: RoadmapData, askedAt: number) => boolean,
   onError?: (error: Error) => void
 ): Promise<Unsubscribe> {
   let stopped = false;
@@ -160,8 +157,19 @@ export function subscribeToRoadmap(
   // throttled VPN connection. Reset to 0 on any successful poll.
   let consecutiveFailures = 0;
 
+  // One poll at a time: an older answer arriving after a newer one would put the
+  // board back.
+  let polling = false;
+  let pollAgain = false;
+  // Set apart from `etag` because an answer still on its way would set that again.
+  let inFull = false;
+
   const tick = async () => {
     if (stopped) return;
+    polling = true;
+    const askedAt = Date.now();
+    if (inFull) etag = null;
+    inFull = false;
     try {
       const { notModified, etag: nextEtag, raw } = await proxyGetConditional('roadmap', etag);
       markFirebaseActivity();
@@ -188,40 +196,54 @@ export function subscribeToRoadmap(
         }
       }
 
-      // Deliver every snapshot. De-dup is the caller's responsibility — it
-      // needs to decide whether to apply based on in-flight writes, so we must
-      // not drop snapshots here (a dropped snapshot during a save window would
-      // never be re-delivered if the data didn't change again).
-      onData(data);
+      // De-dup is the caller's responsibility. A snapshot it could not use is
+      // asked for again in full, as the ETag would otherwise make it a 304 and
+      // a teammate's change would stay hidden until the next one.
+      if (!onData(data, askedAt)) inFull = true;
     } catch (err) {
       reportPollResult(false);
       consecutiveFailures++;
       onError?.(err instanceof Error ? err : new Error(String(err)));
     } finally {
+      polling = false;
       if (!stopped) {
-        let base = document.visibilityState === 'hidden'
-          ? HIDDEN_POLL_INTERVAL_MS
-          : POLL_INTERVAL_MS;
-        // Exponential backoff while polls keep failing, capped — recovers to the
-        // normal cadence on the next success (consecutiveFailures resets to 0).
-        if (consecutiveFailures > 0) {
-          base = Math.min(base * 2 ** Math.min(consecutiveFailures, 5), MAX_POLL_BACKOFF_MS);
+        let wait = 0;
+        if (pollAgain) {
+          pollAgain = false;
+        } else if (document.visibilityState === 'hidden') {
+          wait = jitter(HIDDEN_POLL_INTERVAL_MS);
+        } else if (consecutiveFailures > 0) {
+          // Jitter so many clients don't poll the proxy in lockstep.
+          wait = jitter(Math.min(RETRY_POLL_MS * 2 ** (consecutiveFailures - 1), MAX_RETRY_POLL_MS));
+        } else {
+          wait = jitter(POLL_INTERVAL_MS);
         }
-        // Jitter so many clients don't poll the proxy in lockstep.
-        timer = setTimeout(tick, jitter(base));
+        timer = setTimeout(tick, wait);
       }
     }
+  };
+
+  const pollNow = () => {
+    if (polling) {
+      pollAgain = true;
+      return;
+    }
+    if (timer) clearTimeout(timer);
+    void tick();
   };
 
   // Refresh immediately whenever the tab becomes visible — closes the
   // latency gap so returning users see other people's changes fast.
   const onVisibilityChange = () => {
-    if (document.visibilityState === 'visible' && !stopped) {
-      if (timer) clearTimeout(timer);
-      void tick();
-    }
+    if (document.visibilityState === 'visible') pollNow();
   };
   document.addEventListener('visibilitychange', onVisibilityChange);
+  window.addEventListener('online', pollNow);
+
+  pollInFull = () => {
+    inFull = true;
+    pollNow();
+  };
 
   // Kick off the first poll on next tick so the caller has time to await
   // and bind the unsubscribe before the first onData fires.
@@ -231,6 +253,7 @@ export function subscribeToRoadmap(
     stopped = true;
     if (timer) clearTimeout(timer);
     document.removeEventListener('visibilitychange', onVisibilityChange);
+    window.removeEventListener('online', pollNow);
   };
   return Promise.resolve(unsubscribe);
 }
@@ -317,7 +340,7 @@ export function setupConnectionLifecycle(): () => void {
   return () => {};
 }
 
-/** No-op in polling mode (subscription will retry on its next tick). */
+/** Read the whole roadmap again now, whatever the last poll said. */
 export async function forceReconnect(): Promise<void> {
-  // intentional no-op
+  pollInFull?.();
 }

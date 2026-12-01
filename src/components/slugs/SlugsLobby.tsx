@@ -4,6 +4,8 @@
 // hands the screen a driver for it, which is also how a reload gets back in.
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { AnswerError } from '../../api/answer';
+import { Refused } from '../../api/lanes';
 import {
   createRoom,
   getRoom,
@@ -24,6 +26,7 @@ import type { Seat, SlugsRoom } from '../../api/slugsApi';
 import { TEAM_COLORS } from '../../slugsGameLogic';
 import type { SlugsOptions, TeamSetup } from '../../slugsGameLogic';
 import { MAP_DESIGN_IDS, MAP_DESIGNS } from '../../slugsMaps';
+import { TimeoutError } from '../../utils/fetchWithTimeout';
 import { BEAT_IDLE_MS, POLL_IDLE_MS, silent } from '../swarm/swarmSync';
 import type { Ear } from '../swarm/swarmSync';
 import { onlineDriver, recallRoom, rememberRoom } from './onlineDriver';
@@ -64,6 +67,22 @@ function who(): { sessionId: string; name: string } {
     // sessionStorage blocked (private browsing): use defaults
     return { sessionId: 'anonymous', name: 'Player' };
   }
+}
+
+const SLOW_MS = 2000;
+
+/** What to tell a person about a failure. The lobby's own refusals are already written for one. */
+function told(err: Error): string {
+  if (err instanceof Refused) {
+    console.warn('[Slugs] The database refused:', err);
+    return 'The room did not accept that. Reload the page and try again.';
+  }
+  // fetch rejects with a TypeError when it gets no answer at all.
+  if (err instanceof AnswerError || err instanceof TimeoutError || err instanceof TypeError) {
+    console.warn('[Slugs] No answer from the room:', err);
+    return 'Cannot reach the room. Check the connection and try again.';
+  }
+  return err.message;
 }
 
 const KNOB_NAME: Record<Knob, string> = {
@@ -141,7 +160,18 @@ export function SlugsLobby({ onStart, onBack, inviteCode, choices, onChoices }: 
   const [offline, setOffline] = useState(false);
   /** Seats heard from lately, by their writes. */
   const [here, setHere] = useState<Partial<Record<Seat, boolean>>>({});
+  /** Creating or joining has gone on long enough to say so. */
+  const [slow, setSlow] = useState(false);
   const startedGame = useRef(0);
+
+  useEffect(() => {
+    if (!busy) return;
+    const timer = window.setTimeout(() => setSlow(true), SLOW_MS);
+    return () => {
+      window.clearTimeout(timer);
+      setSlow(false);
+    };
+  }, [busy]);
 
   const enter = useCallback((roomCode: string) => {
     rememberRoom(roomCode);
@@ -160,7 +190,7 @@ export function SlugsLobby({ onStart, onBack, inviteCode, choices, onChoices }: 
       const roomCode = raw.trim().toUpperCase();
       setBusy(true);
       joinRoom(roomCode, me.sessionId, name.trim() || 'Player')
-        .then(() => enter(roomCode), (err: Error) => setError(err.message))
+        .then(() => enter(roomCode), (err: Error) => setError(told(err)))
         .finally(() => setBusy(false));
     },
     [me.sessionId, name, enter]
@@ -176,12 +206,8 @@ export function SlugsLobby({ onStart, onBack, inviteCode, choices, onChoices }: 
 
   const handleCreate = () => {
     setBusy(true);
-    createRoom(me.sessionId, name.trim() || 'Player')
-      .then((roomCode) => {
-        enter(roomCode);
-        return setSettings(roomCode, me.sessionId, stamped(encodeSettings(settingsOf(choices))));
-      })
-      .catch((err: Error) => setError(err.message))
+    createRoom(me.sessionId, name.trim() || 'Player', stamped(encodeSettings(settingsOf(choices))))
+      .then(enter, (err: Error) => setError(told(err)))
       .finally(() => setBusy(false));
   };
 
@@ -266,25 +292,29 @@ export function SlugsLobby({ onStart, onBack, inviteCode, choices, onChoices }: 
   }, [code, match, mySeat, me.sessionId, onStart]);
 
   // A host who reloads onto other rules moves the room onto theirs, which asks
-  // everyone else to be ready again. A room just made has no `set` until its
-  // first settings land, and is left to handleCreate.
-  const restamp = match?.set && settings && !rulesMatch && match.status !== 'playing' && mySeat && host === mySeat ? match.set : null;
+  // everyone else to be ready again. Each read of the room tries again until it
+  // has moved, as Start waits on it.
+  const restamp = match && settings && !rulesMatch && match.status !== 'playing' && mySeat && host === mySeat ? match.set ?? '' : null;
+  const moving = useRef(false);
   useEffect(() => {
-    if (!code || restamp === null) return;
-    setSettings(code, me.sessionId, stamped(encodeSettings(decodeSettings(restamp)!))).catch((err: Error) => setError(err.message));
-  }, [code, restamp, me.sessionId]);
+    if (!code || restamp === null || moving.current) return;
+    moving.current = true;
+    setSettings(code, me.sessionId, stamped(encodeSettings(decodeSettings(restamp)!)))
+      .then(() => setError(''), (err: Error) => setError(told(err)))
+      .finally(() => { moving.current = false; });
+  }, [code, restamp, room, me.sessionId]);
 
   // Ready means ready for these rules: once the room's differ from this tab's,
   // the host must not be able to start with this seat counted in.
   const staleReady = Boolean(code && match && mySeat && !rulesMatch && match.status !== 'playing' && match.players[mySeat]?.ready);
   useEffect(() => {
     if (!code || !staleReady) return;
-    setReady(code, me.sessionId, false).catch((err: Error) => setError(err.message));
-  }, [code, staleReady, me.sessionId]);
+    setReady(code, me.sessionId, false).catch((err: Error) => setError(told(err)));
+  }, [code, staleReady, room, me.sessionId]);
 
   const act = (work: Promise<void>) => {
     setError('');
-    work.catch((err: Error) => setError(err.message));
+    work.catch((err: Error) => setError(told(err)));
   };
 
   const handleCopyLink = () => {
@@ -304,7 +334,22 @@ export function SlugsLobby({ onStart, onBack, inviteCode, choices, onChoices }: 
     rememberRoom(null);
     setCode(null);
     setRoom(null);
+    setOffline(false);
   };
+
+  // In a room that has not been read yet.
+  if (code && !match) {
+    return (
+      <div className={styles.lobby}>
+        <span className={styles.codeDisplay}>{code}</span>
+        <span className={styles.note} role="status">{offline ? 'Cannot reach the room. Retrying.' : 'Opening the room.'}</span>
+        <button className={styles.linkBtn} onClick={handleLeave}>
+          Leave room
+        </button>
+        {error && <span className={styles.errorText} role="alert">{error}</span>}
+      </div>
+    );
+  }
 
   if (!code || !match) {
     return (
@@ -315,7 +360,7 @@ export function SlugsLobby({ onStart, onBack, inviteCode, choices, onChoices }: 
             <input className={styles.pick} value={name} maxLength={16} onChange={(e) => setName(e.target.value)} />
           </Field>
         </div>
-        <button className={styles.primaryBtn} onClick={handleCreate} disabled={busy || Boolean(code)}>
+        <button className={styles.primaryBtn} onClick={handleCreate} disabled={busy}>
           Create a room
         </button>
         <span className={styles.note}>or join one with its code</span>
@@ -343,6 +388,7 @@ export function SlugsLobby({ onStart, onBack, inviteCode, choices, onChoices }: 
         <button className={styles.linkBtn} onClick={onBack}>
           Back to setup
         </button>
+        {slow && <span className={styles.note} role="status">Still connecting.</span>}
         {error && <span className={styles.errorText} role="alert">{error}</span>}
       </div>
     );

@@ -1,0 +1,180 @@
+import { act, createElement, useEffect } from 'react';
+import { createRoot } from 'react-dom/client';
+import type { Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Project, RoadmapData } from '../../types';
+
+// Saves and reads as they cross each other. A save's answer is held by the test.
+
+let deliver: (data: RoadmapData, askedAt: number) => boolean;
+vi.mock('../../api/roadmapApi', () => ({
+  subscribeToRoadmap: vi.fn((onData: typeof deliver) => {
+    deliver = onData;
+    return Promise.resolve(() => {});
+  }),
+  subscribeToConnectionState: vi.fn(() => Promise.resolve(() => {})),
+  setupConnectionLifecycle: () => () => {},
+  forceReconnect: vi.fn(async () => {}),
+  saveRoadmap: vi.fn(),
+  updateProjectAtPath: vi.fn(),
+  updateMilestoneAtPath: vi.fn(),
+  updateDependencyAtPath: vi.fn(),
+  updateTeamMemberAtPath: vi.fn(),
+  updateLeaveBlockAtPath: vi.fn(),
+  batchUpdate: vi.fn(),
+}));
+
+const api = await import('../../api/roadmapApi');
+const { useRoadmap } = await import('../useRoadmap');
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const TOLD = 'That change could not be saved, so it was undone. Check the connection and try again.';
+// A 4xx is final, so the hook does not spend its retries on it.
+const refused = () => new Error('Proxy PATCH failed: 403');
+const project = (id: string, title = id) =>
+  ({ id, title, owner: 'Ann', startDate: '2026-11-20', endDate: '2026-12-20', statusColor: '#888888', size: 'small', milestones: [] }) as Project;
+const board = (a = 'a', b = 'b'): RoadmapData => ({
+  projects: [project('a', a), project('b', b)],
+  teamMembers: [{ id: 'm', name: 'Ann', jobTitle: 'x' }],
+  dependencies: [],
+  leaveBlocks: [],
+  periodMarkers: [],
+});
+
+let hook: ReturnType<typeof useRoadmap>;
+let root: Root;
+const titles = () => hook.data.projects.map((p) => p.title);
+const later = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+
+/** A save whose answer the test gives. */
+function held(call: (...args: never[]) => Promise<void>) {
+  let done = () => {};
+  let fail: (err: Error) => void = () => {};
+  vi.mocked(call).mockReturnValueOnce(new Promise<void>((ok, no) => { done = ok; fail = no; }));
+  return { done: () => done(), fail: () => fail(refused()) };
+}
+
+beforeEach(async () => {
+  vi.useFakeTimers();
+  vi.clearAllMocks();
+  for (const save of [api.updateProjectAtPath, api.updateTeamMemberAtPath, api.batchUpdate]) vi.mocked(save).mockReset().mockResolvedValue();
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  root = createRoot(document.createElement('div'));
+  const Probe = () => {
+    const live = useRoadmap();
+    useEffect(() => { hook = live; });
+    return null;
+  };
+  await act(async () => root.render(createElement(Probe)));
+  await later(2_000);
+  await act(async () => { deliver(board(), Date.now()); });
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+describe('a save that fails', () => {
+  it('undoes only its own change, and says so', async () => {
+    const one = held(api.updateProjectAtPath);
+    act(() => { void hook.updateProject('a', { title: 'a2' }); });
+    await later(500);
+    act(() => { void hook.updateProject('b', { title: 'b2' }); });
+    await later(500);
+    expect(titles()).toEqual(['a2', 'b2']);
+    await act(async () => one.fail());
+    expect(titles()).toEqual(['a', 'b2']);
+    expect(hook.saveError).toBe(TOLD);
+    expect(api.forceReconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it('puts the same words to whoever asked for it', async () => {
+    const one = held(api.updateTeamMemberAtPath);
+    let err: unknown;
+    act(() => { hook.updateTeamMember('m', { jobTitle: 'y' }).catch((e) => { err = e; }); });
+    await act(async () => one.fail());
+    expect((err as Error).message).toBe(TOLD);
+    expect(hook.data.teamMembers[0].jobTitle).toBe('x');
+  });
+
+  it('lets the next snapshot in even when it equals the last one applied', async () => {
+    const one = held(api.updateProjectAtPath);
+    const two = held(api.updateProjectAtPath);
+    act(() => { void hook.updateProject('a', { title: 'a2' }); });
+    await later(500);
+    act(() => { void hook.updateProject('a', { title: 'a3' }); });
+    await later(500);
+    await act(async () => one.fail());
+    await act(async () => two.fail());
+    // The second save was made on top of the first, so undoing it leaves the first's title.
+    expect(titles()).toEqual(['a2', 'b']);
+    await later(2_000);
+    await act(async () => { expect(deliver(board(), Date.now())).toBe(true); });
+    expect(titles()).toEqual(['a', 'b']);
+  });
+
+  it('control: one that succeeds is kept, with nothing said', async () => {
+    const one = held(api.updateProjectAtPath);
+    act(() => { void hook.updateProject('a', { title: 'a2' }); });
+    await later(500);
+    await act(async () => one.done());
+    expect(titles()).toEqual(['a2', 'b']);
+    expect(hook.saveError).toBeNull();
+    expect(api.forceReconnect).not.toHaveBeenCalled();
+  });
+});
+
+describe('a snapshot', () => {
+  it('is turned away while a save is out and for 1.5 s after, then taken', async () => {
+    const one = held(api.updateProjectAtPath);
+    act(() => { void hook.updateProject('a', { title: 'a2' }); });
+    await later(500);
+    await act(async () => { expect(deliver(board('a', 'mate'), Date.now())).toBe(false); });
+    expect(titles()).toEqual(['a2', 'b']);
+    await act(async () => one.done());
+    await later(1_400);
+    await act(async () => { expect(deliver(board('a2', 'mate'), Date.now())).toBe(false); });
+    await later(200);
+    await act(async () => { expect(deliver(board('a2', 'mate'), Date.now())).toBe(true); });
+    expect(titles()).toEqual(['a2', 'mate']);
+  });
+
+  it('asked for before the save settled is turned away however late it lands', async () => {
+    const one = held(api.updateProjectAtPath);
+    act(() => { void hook.updateProject('a', { title: 'a2' }); });
+    await later(500);
+    const askedAt = Date.now();
+    await later(100);
+    await act(async () => one.done());
+    await later(5_000);
+    await act(async () => { expect(deliver(board(), askedAt)).toBe(false); });
+    expect(titles()).toEqual(['a2', 'b']);
+  });
+});
+
+describe('an edit still waiting to be sent', () => {
+  it.each([
+    ['closes', () => window.dispatchEvent(new Event('pagehide'))],
+    ['is hidden', () => {
+      vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+      document.dispatchEvent(new Event('visibilitychange'));
+    }],
+  ])('goes at once when the page %s', async (_, leave) => {
+    act(() => { void hook.updateProject('a', { title: 'a2' }); });
+    await later(50);
+    expect(api.updateProjectAtPath).not.toHaveBeenCalled();
+    await act(async () => { leave(); });
+    expect(api.updateProjectAtPath).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits its 400 ms when the page is shown', async () => {
+    act(() => { void hook.updateProject('a', { title: 'a2' }); });
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+    expect(api.updateProjectAtPath).not.toHaveBeenCalled();
+    await later(450);
+    expect(api.updateProjectAtPath).toHaveBeenCalledTimes(1);
+  });
+});

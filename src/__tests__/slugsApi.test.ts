@@ -51,7 +51,7 @@ beforeEach(() => {
 const matchOf = async (code: string) => (await getRoom(code))!.m;
 
 async function seated(): Promise<string> {
-  const code = await createRoom('s-ann', 'Ann');
+  const code = await createRoom('s-ann', 'Ann', 'perTeam=3;rules=7');
   await joinRoom(code, 's-bob', 'Bob');
   return code;
 }
@@ -73,7 +73,7 @@ async function playing(): Promise<string> {
 
 describe('slugs rooms', () => {
   it('seats the creator in a and the next person in b, and no third person', async () => {
-    const code = await createRoom('s-ann', 'Ann');
+    const code = await createRoom('s-ann', 'Ann', 'perTeam=3;rules=7');
     expect(code).toMatch(/^[A-Z0-9]{4}$/);
     expect(await joinRoom(code, 's-bob', 'Bob')).toBe('b');
     expect(await joinRoom(code, 's-bob', 'Bob')).toBe('b');
@@ -82,13 +82,14 @@ describe('slugs rooms', () => {
     await expect(joinRoom('ZZZZ', 's-cat', 'Cat')).rejects.toThrow('Room not found');
     const m = await matchOf(code);
     expect(m.status).toBe('waiting');
+    expect(m.set).toBe('perTeam=3;rules=7');
     expect(m.players.a!.name).toBe('Ann');
     expect(m.players.b!.name).toBe('Bob');
   });
 
   it('gives each room its own seed', async () => {
-    const one = await matchOf(await createRoom('s-ann', 'Ann'));
-    const two = await matchOf(await createRoom('s-ann', 'Ann'));
+    const one = await matchOf(await createRoom('s-ann', 'Ann', 'perTeam=3;rules=7'));
+    const two = await matchOf(await createRoom('s-ann', 'Ann', 'perTeam=3;rules=7'));
     expect(one.seed).not.toBe(two.seed);
   });
 
@@ -120,7 +121,7 @@ describe('slugs rooms', () => {
 
 describe('slugs starting a game', () => {
   it('starts only from the host, once the guest is ready, with two teams', async () => {
-    const alone = await createRoom('s-ann', 'Ann');
+    const alone = await createRoom('s-ann', 'Ann', 'perTeam=3;rules=7');
     await expect(startMatch(alone, 's-ann', 1)).rejects.toThrow('two teams');
     await setComputer(alone, 's-ann', 'b', true);
     await startMatch(alone, 's-ann', 1);

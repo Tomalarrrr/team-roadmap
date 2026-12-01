@@ -8,14 +8,17 @@ interface Props {
 
 interface State {
   hasError: boolean;
-  errorMessage: string;
+  notLoaded: boolean;
 }
 
+/** The game's files did not arrive. */
+export class LoadError extends Error {}
+
 export class GameErrorBoundary extends Component<Props, State> {
-  state: State = { hasError: false, errorMessage: '' };
+  state: State = { hasError: false, notLoaded: false };
 
   static getDerivedStateFromError(error: Error): State {
-    return { hasError: true, errorMessage: error.message || 'An unexpected error occurred' };
+    return { hasError: true, notLoaded: error instanceof LoadError };
   }
 
   componentDidCatch(error: Error, info: React.ErrorInfo) {
@@ -23,7 +26,7 @@ export class GameErrorBoundary extends Component<Props, State> {
   }
 
   private handleClose = () => {
-    this.setState({ hasError: false, errorMessage: '' });
+    this.setState({ hasError: false, notLoaded: false });
     this.props.onClose();
   };
 
@@ -44,7 +47,7 @@ export class GameErrorBoundary extends Component<Props, State> {
           padding: '2rem',
         }}>
           <span style={{ fontSize: '1.6rem', fontWeight: 600 }}>
-            Something went wrong
+            {this.state.notLoaded ? `${this.props.gameName} could not be loaded` : 'Something went wrong'}
           </span>
           <p style={{
             fontSize: '0.85rem',
@@ -54,7 +57,9 @@ export class GameErrorBoundary extends Component<Props, State> {
             lineHeight: 1.5,
             margin: 0,
           }}>
-            {this.state.errorMessage}
+            {this.state.notLoaded
+              ? 'Check the connection, then close this and open it again. If it keeps happening, the network may be blocking it.'
+              : `${this.props.gameName} stopped working. Close it and open it again.`}
           </p>
           <button
             onClick={this.handleClose}

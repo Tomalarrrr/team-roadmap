@@ -62,4 +62,58 @@ describe('fetchWithTimeout', () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(netErr));
     await expect(fetchWithTimeout('https://x/api', {}, 1000)).rejects.toBe(netErr);
   });
+
+  describe('a body that stalls', () => {
+    /** Sends each piece after its wait, then the end; the last wait may be Infinity. */
+    const sending = (waits: number[]) => vi.fn((_url: string, init: RequestInit) => {
+      const body = new ReadableStream<Uint8Array>({
+        async start(out) {
+          init.signal!.addEventListener('abort', () => out.error(new DOMException('aborted', 'AbortError')));
+          for (const [i, ms] of waits.entries()) {
+            if (ms === Infinity) return;
+            await sleep(ms);
+            if (init.signal!.aborted) return;
+            out.enqueue(new TextEncoder().encode(`${i}`));
+          }
+          out.close();
+        },
+      });
+      return Promise.resolve(new Response(body, { status: 206, headers: { ETag: 'tag' } }));
+    });
+
+    it('is given up on after the timeout', async () => {
+      vi.useFakeTimers();
+      vi.stubGlobal('fetch', sending([10, Infinity]));
+      let end: unknown;
+      fetchWithTimeout('https://x/api', {}, 1000).catch((err) => { end = err; });
+      await vi.advanceTimersByTimeAsync(900);
+      expect(end).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(end).toBeInstanceOf(TimeoutError);
+    });
+
+    it('is not one that is only slow: each piece restarts the clock', async () => {
+      vi.useFakeTimers();
+      vi.stubGlobal('fetch', sending([800, 800, 800]));
+      const landed = fetchWithTimeout('https://x/api', {}, 1000);
+      await vi.advanceTimersByTimeAsync(2500);
+      const res = await landed;
+      expect(await res.text()).toBe('012');
+      expect([res.status, res.headers.get('ETag')]).toEqual([206, 'tag']);
+    });
+
+    it('leaves no timer running once it has landed', async () => {
+      vi.useFakeTimers();
+      vi.stubGlobal('fetch', sending([1]));
+      const landed = fetchWithTimeout('https://x/api', {}, 1000);
+      await vi.advanceTimersByTimeAsync(5);
+      await landed;
+      expect(vi.getTimerCount()).toBe(0);
+    });
+  });
+
+  it('passes on an answer that has no body', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 304 })));
+    expect((await fetchWithTimeout('https://x/api', {}, 1000)).status).toBe(304);
+  });
 });

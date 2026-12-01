@@ -39,7 +39,7 @@ function instantiate(source: string) {
   // Per-URL incrementing body so a cache hit (stale body) is distinguishable
   // from a fresh network fetch (incremented body).
   const netCounter: Record<string, number> = {};
-  const netConfig: Record<string, { status?: number; reject?: boolean }> = {};
+  const netConfig: Record<string, { status?: number; reject?: boolean; body?: string; type?: string; redirected?: boolean }> = {};
 
   const fetchMock = (req: Req | string) => {
     const url = typeof req === 'string' ? req : req.url;
@@ -47,7 +47,12 @@ function instantiate(source: string) {
     const cfg = netConfig[url] || {};
     if (cfg.reject) return Promise.reject(new Error('network down'));
     const n = (netCounter[url] = (netCounter[url] || 0) + 1);
-    return Promise.resolve(new Response(`NETWORK#${n}:${url}`, { status: cfg.status ?? 200 }));
+    const res = new Response(cfg.body ?? `NETWORK#${n}:${url}`, {
+      status: cfg.status ?? 200,
+      headers: { 'Content-Type': cfg.type ?? 'application/octet-stream' },
+    });
+    if (cfg.redirected) Object.defineProperty(res, 'redirected', { value: true });
+    return Promise.resolve(res);
   };
 
   // Minimal but faithful Cache API, keyed by request URL. Honors the
@@ -108,17 +113,19 @@ function instantiate(source: string) {
   async function dispatch(request: Req) {
     request.method = request.method ?? 'GET';
     let responded: Promise<Response> | undefined;
+    const held: Promise<unknown>[] = [];
     handlers.fetch({
       request,
       respondWith: (p: Promise<Response>) => {
         responded = p;
       },
-      waitUntil: () => {},
+      waitUntil: (p: Promise<unknown>) => { held.push(p); },
     });
     if (responded === undefined) {
       return { intercepted: false as const, body: null as string | null, status: null as number | null };
     }
     const res = await responded;
+    await Promise.all(held);
     // A handler can respondWith a promise that resolves to undefined (e.g. an
     // offline fallback that finds nothing cached) — surface that as a null body
     // rather than throwing on res.text().
@@ -286,5 +293,50 @@ describe('service worker — other responsibilities still work (no collateral da
     sw.netConfig[url] = { reject: true }; // simulate offline / VPN drop
     const offline = await sw.dispatch({ url });
     expect(offline.body).toBe('STALE_ASSET'); // falls back to cache
+  });
+});
+
+describe('service worker: a filter\'s page in place of the app is not kept', () => {
+  const home = `${ORIGIN}/`;
+  const APP = '<!doctype html><div id="root"></div>';
+  const offline = async (net: { status?: number; body: string; redirected?: boolean }) => {
+    const sw = instantiate(FIXED_SOURCE);
+    sw.netConfig[home] = { body: APP, type: 'text/html' };
+    await sw.dispatch({ url: home, mode: 'navigate' });
+    sw.netConfig[home] = { ...net, type: 'text/html' };
+    const shown = await sw.dispatch({ url: home, mode: 'navigate' });
+    expect(shown.body).toBe(net.body);
+    sw.netConfig[home] = { reject: true };
+    return (await sw.dispatch({ url: home, mode: 'navigate' })).body;
+  };
+
+  it('keeps the last good page through a block page, a 200 one and a redirect', async () => {
+    expect(await offline({ status: 403, body: '<h1>Blocked</h1><div id="root"></div>' })).toBe(APP);
+    expect(await offline({ body: '<h1>Blocked</h1>' })).toBe(APP);
+    expect(await offline({ body: `${APP}elsewhere`, redirected: true })).toBe(APP);
+  });
+
+  it('control: a newer page of the app does replace it', async () => {
+    expect(await offline({ body: `${APP}v2` })).toBe(`${APP}v2`);
+  });
+
+  it.each(['/assets/SlugsGame-a1.js', '/Airedale.png'])('does not keep a page answered for %s', async (path) => {
+    const sw = instantiate(FIXED_SOURCE);
+    const url = ORIGIN + path;
+    sw.netConfig[url] = { body: '<h1>Blocked</h1>', type: 'text/html; charset=utf-8' };
+    await sw.dispatch({ url });
+    sw.netConfig[url] = { body: 'the file' };
+    expect((await sw.dispatch({ url })).body).toBe('the file');
+    sw.netConfig[url] = { reject: true };
+    expect((await sw.dispatch({ url })).body).toBe('the file');
+  });
+
+  it('passes a script answered by a page on as a failed request, and a refusal as it came', async () => {
+    const sw = instantiate(FIXED_SOURCE);
+    const url = `${ORIGIN}/assets/SlugsGame-a1.js`;
+    sw.netConfig[url] = { body: '<h1>Blocked</h1>', type: 'text/html' };
+    expect((await sw.dispatch({ url })).status).toBe(0);
+    sw.netConfig[url] = { status: 403, body: '<h1>Blocked</h1>', type: 'text/html' };
+    expect((await sw.dispatch({ url })).status).toBe(403);
   });
 });

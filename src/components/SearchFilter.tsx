@@ -1,17 +1,17 @@
-import { useState, useEffect, useRef, useCallback, useMemo, memo, lazy, Suspense } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo, memo } from 'react';
 import { createPortal } from 'react-dom';
 import type { Project } from '../types';
 import { normalizeStatusColor } from '../utils/statusColors';
 import { getModifierKeySymbol } from '../utils/platformUtils';
 import styles from './SearchFilter.module.css';
 
-const LudoGame = lazy(() => import('./LudoGame').then(m => ({ default: m.LudoGame })));
-const Ludo3Game = lazy(() => import('./ludo3/Ludo3Game').then(m => ({ default: m.Ludo3Game })));
-const Ludo4Game = lazy(() => import('./ludo4/Ludo4Game').then(m => ({ default: m.Ludo4Game })));
-const SnakeGame = lazy(() => import('./snake/SnakeGame').then(m => ({ default: m.SnakeGame })));
-const SwarmGame = lazy(() => import('./swarm/SwarmGame').then(m => ({ default: m.SwarmGame })));
-const SlugsGame = lazy(() => import('./slugs/SlugsGame').then(m => ({ default: m.SlugsGame })));
-import { GameErrorBoundary } from './GameErrorBoundary';
+const loadLudoGame = () => import('./LudoGame').then(m => m.LudoGame);
+const loadLudo3Game = () => import('./ludo3/Ludo3Game').then(m => m.Ludo3Game);
+const loadLudo4Game = () => import('./ludo4/Ludo4Game').then(m => m.Ludo4Game);
+const loadSnakeGame = () => import('./snake/SnakeGame').then(m => m.SnakeGame);
+const loadSwarmGame = () => import('./swarm/SwarmGame').then(m => m.SwarmGame);
+const loadSlugsGame = () => import('./slugs/SlugsGame').then(m => m.SlugsGame);
+import { GameOverlay } from './GameOverlay';
 import { CyclesiteEmbed } from './CyclesiteEmbed';
 
 /**
@@ -94,24 +94,6 @@ export const SearchFilter = memo(function SearchFilter({
 
   // Get platform-appropriate modifier key symbol
   const modifierKey = getModifierKeySymbol();
-
-  // Keyboard shortcut to open (Cmd+K / Ctrl+K)
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
-        e.preventDefault();
-        setIsOpen(true);
-        setTimeout(() => inputRef.current?.focus(), 0);
-      }
-      if (e.key === 'Escape' && isOpen) {
-        setIsOpen(false);
-        setSearch('');
-      }
-    };
-
-    document.addEventListener('keydown', handleKeyDown);
-    return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen]);
 
   // Easter eggs: typing a magic word opens a hidden feature (only when the
   // site is unlocked). Matched after a short settle-debounce rather than
@@ -212,6 +194,29 @@ export const SearchFilter = memo(function SearchFilter({
     setShowSlugs(false);
     setSlugsInviteDismissed(true);
   }, []);
+
+  // Search would open over a game and take the keyboard from it.
+  const gameOpen = showLudo || ludo3Open || ludo4Open || snakeOpen || swarmOpen || slugsOpen || showCyclesite;
+
+  // Keyboard shortcut to open (Cmd+K / Ctrl+K)
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
+        // Prevented in a game too, where the browser would open its own.
+        e.preventDefault();
+        if (gameOpen) return;
+        setIsOpen(true);
+        setTimeout(() => inputRef.current?.focus(), 0);
+      }
+      if (e.key === 'Escape' && isOpen) {
+        setIsOpen(false);
+        setSearch('');
+      }
+    };
+
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, gameOpen]);
 
   // Compute search results as derived state (no effect needed)
   const { searchResults, totalResultCount } = useMemo(() => {
@@ -379,51 +384,27 @@ export const SearchFilter = memo(function SearchFilter({
         </div>
       )}
       {showLudo && createPortal(
-        <GameErrorBoundary gameName="Ludo" onClose={() => setShowLudo(false)}>
-          <Suspense fallback={null}>
-            <LudoGame onClose={() => setShowLudo(false)} isSearchOpen={isOpen} />
-          </Suspense>
-        </GameErrorBoundary>,
+        <GameOverlay name="Ludo" load={loadLudoGame} onClose={() => setShowLudo(false)} isSearchOpen={isOpen} />,
         document.body
       )}
       {ludo3Open && createPortal(
-        <GameErrorBoundary gameName="Ludo 3" onClose={closeLudo3}>
-          <Suspense fallback={null}>
-            <Ludo3Game onClose={closeLudo3} isSearchOpen={isOpen} />
-          </Suspense>
-        </GameErrorBoundary>,
+        <GameOverlay name="Ludo 3" load={loadLudo3Game} onClose={closeLudo3} isSearchOpen={isOpen} />,
         document.body
       )}
       {ludo4Open && createPortal(
-        <GameErrorBoundary gameName="Ludo 4" onClose={closeLudo4}>
-          <Suspense fallback={null}>
-            <Ludo4Game onClose={closeLudo4} isSearchOpen={isOpen} />
-          </Suspense>
-        </GameErrorBoundary>,
+        <GameOverlay name="Ludo 4" load={loadLudo4Game} onClose={closeLudo4} isSearchOpen={isOpen} />,
         document.body
       )}
       {snakeOpen && createPortal(
-        <GameErrorBoundary gameName="Snake" onClose={closeSnake}>
-          <Suspense fallback={null}>
-            <SnakeGame onClose={closeSnake} isSearchOpen={isOpen} />
-          </Suspense>
-        </GameErrorBoundary>,
+        <GameOverlay name="Snake" load={loadSnakeGame} onClose={closeSnake} isSearchOpen={isOpen} />,
         document.body
       )}
       {swarmOpen && createPortal(
-        <GameErrorBoundary gameName="Swarm" onClose={closeSwarm}>
-          <Suspense fallback={null}>
-            <SwarmGame onClose={closeSwarm} isSearchOpen={isOpen} />
-          </Suspense>
-        </GameErrorBoundary>,
+        <GameOverlay name="Swarm" load={loadSwarmGame} onClose={closeSwarm} isSearchOpen={isOpen} />,
         document.body
       )}
       {slugsOpen && createPortal(
-        <GameErrorBoundary gameName="Slugs" onClose={closeSlugs}>
-          <Suspense fallback={null}>
-            <SlugsGame onClose={closeSlugs} isSearchOpen={isOpen} inviteCode={slugsInviteDismissed ? null : slugsInviteCode} />
-          </Suspense>
-        </GameErrorBoundary>,
+        <GameOverlay name="Slugs" load={loadSlugsGame} onClose={closeSlugs} isSearchOpen={isOpen} inviteCode={slugsInviteDismissed ? null : slugsInviteCode} />,
         document.body
       )}
       {showCyclesite && createPortal(

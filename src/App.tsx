@@ -33,11 +33,6 @@ const ProjectWizard = lazy(() => import('./components/ProjectWizard').then(m => 
 const TeamMemberForm = lazy(() => import('./components/TeamMemberForm').then(m => ({ default: m.TeamMemberForm })));
 const ShortcutsModal = lazy(() => import('./components/ShortcutsModal').then(m => ({ default: m.ShortcutsModal })));
 
-// Sanitize error messages to prevent XSS
-function sanitizeError(error: string): string {
-  return String(error).replace(/<[^>]*>/g, '').trim();
-}
-
 type ModalType =
   | { type: 'add-project'; ownerName: string; suggestedStart: string; suggestedEnd: string }
   | { type: 'edit-project'; project: Project }
@@ -268,6 +263,13 @@ function App() {
     }
   }, [isLocked]);
 
+  // A deploy reloads the page, which locks it again. sw-register.js holds that
+  // back while this says the page is unlocked.
+  useEffect(() => {
+    document.documentElement.dataset.unlocked = String(!isLocked);
+    if (isLocked) window.dispatchEvent(new Event('roadmap-locked'));
+  }, [isLocked]);
+
   const handleVaultUnlocked = useCallback(() => {
     setShowVaultUnlock(false);
     setIsLocked(false);
@@ -289,7 +291,7 @@ function App() {
   // Show save errors as toasts
   useEffect(() => {
     if (saveError) {
-      showToast(sanitizeError(saveError), 'error');
+      showToast(saveError, 'error');
       clearError();
     }
   }, [saveError, showToast, clearError]);
@@ -913,6 +915,7 @@ function App() {
     return (
       <div className={styles.app}>
         <TimelineSkeleton />
+        <OfflineBanner isOnline={isOnline} />
       </div>
     );
   }

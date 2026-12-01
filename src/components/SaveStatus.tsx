@@ -41,7 +41,7 @@ export function SaveStatus({ isSaving, lastSaved, saveError, isOnline = true }: 
   const connectionDot = (
     <span
       className={`${styles.connectionDot} ${isOnline ? styles.online : styles.offline}`}
-      title={isOnline ? 'Connected' : 'Offline - changes will sync when reconnected'}
+      title={isOnline ? 'Connected' : 'Cannot reach the server. Changes may not save until it is back.'}
     />
   );
 

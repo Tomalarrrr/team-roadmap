@@ -20,6 +20,7 @@ import { getLastFirebaseActivity } from '../firebase';
 import { projectToFirebase } from '../utils/firebaseConversions';
 import { createWriteCoalescer } from '../utils/writeCoalescer';
 import { changedFields } from '../utils/objectDiff';
+import { undoChange } from '../utils/undoChange';
 import type { RoadmapData, Project, Milestone, TeamMember, Dependency, LeaveBlock, PeriodMarker } from '../types';
 import { v4 as uuidv4 } from 'uuid';
 import { format } from 'date-fns';
@@ -186,38 +187,29 @@ export function useRoadmap() {
   // mid-window: flush any pending coalesced writes immediately.
   useEffect(() => {
     const flush = () => writeCoalescer.flushAll();
+    // Phones close a hidden page without a pagehide.
+    const flushIfHidden = () => {
+      if (document.visibilityState === 'hidden') flush();
+    };
     window.addEventListener('pagehide', flush);
+    document.addEventListener('visibilitychange', flushIfHidden);
     return () => {
       window.removeEventListener('pagehide', flush);
+      document.removeEventListener('visibilitychange', flushIfHidden);
       writeCoalescer.flushAll();
     };
   }, [writeCoalescer]);
 
-  // Track pending optimistic updates for rollback
-  const pendingUpdateRef = useRef<RoadmapData | null>(null);
   // Serialized snapshot of the last remote data we applied — lets the poll
   // callback skip redundant setData() calls when nothing changed since the
   // previous poll (the proxy always delivers every tick).
   const lastSyncedRef = useRef<string | null>(null);
-  // A remote snapshot that arrived while our own write was in flight (or during
-  // the post-save cooldown) and was therefore deferred rather than applied.
-  // Because the proxy de-dupes via ETag, an unchanged snapshot is never
-  // re-delivered, so we must hold the deferred one and apply it once the
-  // suppression window clears — otherwise a teammate's concurrent change is
-  // lost until the next unrelated write or a full reload.
-  const deferredSnapshotRef = useRef<{ data: RoadmapData; receivedAt: number } | null>(null);
-  const deferredFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
   // Debounce connection state to prevent rapid state flapping
   const connectionDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastConnectionStateRef = useRef<boolean>(true);
   // Track last successful data receive for stale connection detection
   const lastDataReceivedRef = useRef<number>(Date.now());
   const staleCheckIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  // Track subscription for re-subscribe on error
-  const resubscribeTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // Track whether error recovery is in progress to avoid competing with stale check
-  const isRecoveringRef = useRef(false);
   // Track animation cleanup timeouts for proper cleanup on unmount
   const animationTimeoutsRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
 
@@ -225,8 +217,6 @@ export function useRoadmap() {
     let unsubscribe: (() => void) | null = null;
     let unsubscribeConnection: (() => void) | null = null;
     let mounted = true;
-    let resubscribeAttempts = 0;
-    const MAX_RESUBSCRIBE_ATTEMPTS = 5;
     // Capture ref value at effect start for cleanup (avoids stale ref warning)
     const animationTimeouts = animationTimeoutsRef.current;
 
@@ -238,8 +228,10 @@ export function useRoadmap() {
     // state during the read-after-write race.
     const POST_SAVE_COOLDOWN_MS = 1500;
 
-    const isSuppressing = () =>
+    // A snapshot asked for before our last write settled may predate it too.
+    const isSuppressing = (askedAt: number) =>
       savingCountRef.current > 0 ||
+      askedAt < lastSaveCompletedAtRef.current ||
       Date.now() - lastSaveCompletedAtRef.current < POST_SAVE_COOLDOWN_MS;
 
     // Apply a snapshot to local state, de-duping against the last applied one
@@ -257,115 +249,29 @@ export function useRoadmap() {
       setLoading(false);
     };
 
-    // After the suppression window clears, apply the snapshot we deferred (if
-    // any). Only apply one that arrived *after* our last write settled — an
-    // older one may predate our own change and would revert it; that case
-    // self-heals because the proxy ETag advanced past it, so the next poll
-    // re-delivers the correct merged state.
-    const scheduleDeferredFlush = () => {
-      if (deferredFlushTimerRef.current) return;
-      const elapsed = Date.now() - lastSaveCompletedAtRef.current;
-      const delay = Math.max(POST_SAVE_COOLDOWN_MS - elapsed, 50);
-      deferredFlushTimerRef.current = setTimeout(() => {
-        deferredFlushTimerRef.current = null;
-        if (!mounted) return;
-        if (isSuppressing()) {
-          scheduleDeferredFlush();
-          return;
-        }
-        const pending = deferredSnapshotRef.current;
-        deferredSnapshotRef.current = null;
-        if (pending && pending.receivedAt >= lastSaveCompletedAtRef.current) {
-          applySnapshot(pending.data);
-        }
-      }, delay);
-    };
-
-    // Subscribe to roadmap data with error recovery.
-    // subscriptionId tracks the current attempt — if a stale promise resolves
-    // after a newer attempt started, its unsub is cleaned up immediately.
-    let currentSubscriptionId = 0;
-
-    const setupRoadmapSubscription = () => {
-      const myId = ++currentSubscriptionId;
-      isRecoveringRef.current = true;
-
-      subscribeToRoadmap(
-        (newData) => {
-          if (!mounted) return;
-          lastDataReceivedRef.current = Date.now();
-          resubscribeAttempts = 0; // Reset on successful data
-          isRecoveringRef.current = false;
-
-          if (isSuppressing()) {
-            // Don't apply now, but hold onto it: the proxy won't re-deliver an
-            // unchanged snapshot, so dropping it outright would lose a
-            // teammate's concurrent change.
-            deferredSnapshotRef.current = { data: newData, receivedAt: Date.now() };
-            scheduleDeferredFlush();
-            setLoading(false);
-            return;
-          }
-
-          // A fresh snapshot supersedes any deferred one.
-          deferredSnapshotRef.current = null;
-          applySnapshot(newData);
-        },
-        (error) => {
-          // Listener error - attempt to resubscribe with backoff
-          if (!mounted) return;
-          console.error('[useRoadmap] Listener error, will attempt resubscribe:', error);
-          isRecoveringRef.current = true;
-
-          // Clean up old subscription
-          unsubscribe?.();
-          unsubscribe = null;
-
-          if (resubscribeAttempts < MAX_RESUBSCRIBE_ATTEMPTS) {
-            resubscribeAttempts++;
-            const delay = Math.min(1000 * Math.pow(2, resubscribeAttempts - 1), 30000);
-            console.info(`[useRoadmap] Resubscribing in ${delay}ms (attempt ${resubscribeAttempts}/${MAX_RESUBSCRIBE_ATTEMPTS})`);
-
-            resubscribeTimeoutRef.current = setTimeout(() => {
-              if (mounted) setupRoadmapSubscription();
-            }, delay);
-          } else {
-            isRecoveringRef.current = false;
-            setSaveError('Connection lost. Please refresh the page.');
-            setLoading(false);
-          }
-        }
-      ).then((unsub) => {
-        if (!mounted) {
-          unsub();
-        } else if (myId !== currentSubscriptionId) {
-          // A newer subscription attempt started — this one is stale, clean it up
-          unsub();
-        } else {
-          unsubscribe = unsub;
-          isRecoveringRef.current = false;
-        }
-      }).catch((error) => {
-        // Only handle if this is still the active subscription attempt
-        if (!mounted || myId !== currentSubscriptionId) return;
-
-        console.error('[useRoadmap] Failed to subscribe to roadmap:', error);
-        // Retry the initial subscription with backoff
-        if (resubscribeAttempts < MAX_RESUBSCRIBE_ATTEMPTS) {
-          resubscribeAttempts++;
-          const delay = Math.min(1000 * Math.pow(2, resubscribeAttempts - 1), 30000);
-          resubscribeTimeoutRef.current = setTimeout(() => {
-            if (mounted) setupRoadmapSubscription();
-          }, delay);
-        } else {
-          isRecoveringRef.current = false;
-          setSaveError('Connection failed. Please refresh the page.');
-          setLoading(false);
-        }
-      });
-    };
-
-    setupRoadmapSubscription();
+    subscribeToRoadmap(
+      (newData, askedAt) => {
+        if (!mounted) return true;
+        lastDataReceivedRef.current = Date.now();
+        // Turned away, so it is fetched and delivered again: dropping it would
+        // lose a teammate's concurrent change.
+        if (isSuppressing(askedAt)) return false;
+        applySnapshot(newData);
+        return true;
+      },
+      (error) => {
+        // The subscription retries for itself, however long it takes.
+        console.error('[useRoadmap] Could not read the roadmap:', error);
+      }
+    ).then((unsub) => {
+      if (mounted) {
+        unsubscribe = unsub;
+      } else {
+        unsub();
+      }
+    }).catch((error) => {
+      console.error('[useRoadmap] Failed to subscribe to roadmap:', error);
+    });
 
     // Monitor connection state with debouncing to prevent flapping
     subscribeToConnectionState((connected) => {
@@ -382,7 +288,7 @@ export function useRoadmap() {
           setIsOnline(connected);
 
           if (!connected) {
-            console.warn('[Firebase] Connection lost. Changes will be saved when reconnected.');
+            console.warn('[Firebase] Connection lost.');
           } else if (wasOffline) {
             // Coming back online - reset data timestamp to avoid false stale detection
             lastDataReceivedRef.current = Date.now();
@@ -422,8 +328,8 @@ export function useRoadmap() {
       const timeSinceAnyActivity = now - getLastFirebaseActivity();
       if (timeSinceAnyActivity < STALE_THRESHOLD_MS) return;
 
-      // Skip if: error recovery is running, we know we're offline, or cooldown active
-      if (isRecoveringRef.current || !lastConnectionStateRef.current) return;
+      // Skip if we know we're offline, or cooldown active
+      if (!lastConnectionStateRef.current) return;
       if (now - lastStaleReconnectTime < STALE_RECONNECT_COOLDOWN_MS) return;
 
       lastStaleReconnectTime = now;
@@ -439,13 +345,6 @@ export function useRoadmap() {
       if (connectionDebounceRef.current) {
         clearTimeout(connectionDebounceRef.current);
       }
-      if (resubscribeTimeoutRef.current) {
-        clearTimeout(resubscribeTimeoutRef.current);
-      }
-      if (deferredFlushTimerRef.current) {
-        clearTimeout(deferredFlushTimerRef.current);
-        deferredFlushTimerRef.current = null;
-      }
       if (staleCheckIntervalRef.current) {
         clearInterval(staleCheckIntervalRef.current);
       }
@@ -455,9 +354,19 @@ export function useRoadmap() {
     };
   }, []);
 
-  // Tracks how many optimisticSave calls are currently in-flight.
-  // Only clear the rollback snapshot when ALL have resolved.
-  const pendingSaveCountRef = useRef(0);
+  // Take back a change that was not saved, leaving other saves as they are. The
+  // error returned is what to tell the person. The board is read again: a write whose
+  // answer was lost may have landed.
+  const undoUnsaved = useCallback((before: RoadmapData, after: RoadmapData, error: unknown): Error => {
+    console.error('Save failed, undoing it:', error);
+    dataRef.current = undoChange(dataRef.current, before, after);
+    setData(dataRef.current);
+    const told = new Error('That change could not be saved, so it was undone. Check the connection and try again.', { cause: error });
+    setSaveError(told.message);
+    lastSyncedRef.current = null;
+    void forceReconnect();
+    return told;
+  }, []);
 
   // Optimistic save: update UI immediately, save in background, rollback on failure.
   //
@@ -466,16 +375,12 @@ export function useRoadmap() {
   // cheaper (no full-tree payload) and safer for concurrent editing: a full PUT
   // overwrites the entire tree and can clobber another user's unrelated change,
   // whereas a PATCH touches only the given paths. When omitted we fall back to
-  // the full-tree save (used for rollback and any whole-document rewrite).
+  // the full-tree save (used for any whole-document rewrite).
   const optimisticSave = useCallback(async (
     newData: RoadmapData,
     write?: () => Promise<void>
   ) => {
-    // Capture pre-save state for rollback. On first concurrent save, snapshot current data.
-    // Subsequent concurrent saves keep the original pre-save snapshot.
-    const rollbackData = pendingUpdateRef.current ?? dataRef.current;
-    pendingUpdateRef.current = rollbackData;
-    pendingSaveCountRef.current++;
+    const before = dataRef.current;
 
     // Sanitize data to remove undefined values (Firebase rejects them)
     const sanitizedData = sanitizeForFirebase(normalizeData(newData));
@@ -490,21 +395,11 @@ export function useRoadmap() {
       await (write ? write() : saveWithRetry(sanitizedData));
       setLastSaved(new Date());
     } catch (error) {
-      // Rollback on failure to pre-save snapshot
-      console.error('Save failed, rolling back:', error);
-      dataRef.current = rollbackData;
-      setData(rollbackData);
-      setSaveError(error instanceof Error ? error.message : 'Failed to save');
-      throw error;
+      throw undoUnsaved(before, sanitizedData, error);
     } finally {
-      pendingSaveCountRef.current--;
-      // Only clear rollback snapshot when ALL concurrent saves have finished
-      if (pendingSaveCountRef.current === 0) {
-        pendingUpdateRef.current = null;
-      }
       finishSaving();
     }
-  }, [startSaving, finishSaving]);
+  }, [startSaving, finishSaving, undoUnsaved]);
 
   const clearError = useCallback(() => setSaveError(null), []);
 
@@ -535,8 +430,9 @@ export function useRoadmap() {
     const newProjects = currentData.projects.map(p =>
       `projects/${p.id}/owner` in ownerPaths ? { ...p, owner: updatedMember.name } : p
     );
-    dataRef.current = { ...currentData, teamMembers: newMembers, projects: newProjects };
-    setData(dataRef.current);
+    const after = { ...currentData, teamMembers: newMembers, projects: newProjects };
+    dataRef.current = after;
+    setData(after);
     startSaving();
 
     try {
@@ -558,15 +454,11 @@ export function useRoadmap() {
       analytics.memberUpdated(memberId);
       setLastSaved(new Date());
     } catch (error) {
-      // Rollback on failure
-      dataRef.current = currentData;
-      setData(currentData);
-      setSaveError(error instanceof Error ? error.message : 'Failed to save');
-      throw error;
+      throw undoUnsaved(currentData, after, error);
     } finally {
       finishSaving();
     }
-  }, [startSaving, finishSaving]);
+  }, [startSaving, finishSaving, undoUnsaved]);
 
   const deleteTeamMember = useCallback(async (memberId: string) => {
     const currentData = dataRef.current;
@@ -687,18 +579,18 @@ export function useRoadmap() {
         analytics.projectUpdated(projectId);
         setLastSaved(new Date());
       } catch (error) {
-        if (rollback) {
-          dataRef.current = rollback;
-          setData(rollback);
+        // Written as this edit alone: the rest of the board may have changed since.
+        if (rollback && before) {
+          const alone = { ...before, ...Object.fromEntries(Object.keys(patch).map((k) => [k, after[k as keyof Project]])) };
+          undoUnsaved(rollback, { ...rollback, projects: rollback.projects.map(p => p.id === projectId ? alone : p) }, error);
         }
-        setSaveError(error instanceof Error ? error.message : 'Failed to save');
       }
     });
 
     // Resolve immediately: the optimistic update is already applied and the
     // persisted write is coalesced. Failures surface via saveError, not a reject.
     return Promise.resolve();
-  }, [writeCoalescer]);
+  }, [writeCoalescer, undoUnsaved]);
 
   const deleteProject = useCallback(async (projectId: string) => {
     const currentData = dataRef.current;
@@ -773,8 +665,9 @@ export function useRoadmap() {
     const newProjects = currentData.projects.map(p =>
       p.id === projectId ? { ...p, milestones: newMilestones } : p
     );
-    dataRef.current = { ...currentData, projects: newProjects };
-    setData(dataRef.current);
+    const after = { ...currentData, projects: newProjects };
+    dataRef.current = after;
+    setData(after);
     startSaving();
 
     try {
@@ -787,15 +680,11 @@ export function useRoadmap() {
       analytics.milestoneUpdated(milestoneId);
       setLastSaved(new Date());
     } catch (error) {
-      // Rollback on failure
-      dataRef.current = currentData;
-      setData(currentData);
-      setSaveError(error instanceof Error ? error.message : 'Failed to save');
-      throw error;
+      throw undoUnsaved(currentData, after, error);
     } finally {
       finishSaving();
     }
-  }, [startSaving, finishSaving]);
+  }, [startSaving, finishSaving, undoUnsaved]);
 
   const deleteMilestone = useCallback(async (projectId: string, milestoneId: string) => {
     const currentData = dataRef.current;
@@ -894,8 +783,9 @@ export function useRoadmap() {
 
     // Optimistic update
     const newDependencies = dependencies.map(d => d.id === dependencyId ? updatedDependency : d);
-    dataRef.current = { ...currentData, dependencies: newDependencies };
-    setData(dataRef.current);
+    const after = { ...currentData, dependencies: newDependencies };
+    dataRef.current = after;
+    setData(after);
     startSaving();
 
     try {
@@ -907,15 +797,11 @@ export function useRoadmap() {
       });
       setLastSaved(new Date());
     } catch (error) {
-      // Rollback on failure
-      dataRef.current = currentData;
-      setData(currentData);
-      setSaveError(error instanceof Error ? error.message : 'Failed to save');
-      throw error;
+      throw undoUnsaved(currentData, after, error);
     } finally {
       finishSaving();
     }
-  }, [startSaving, finishSaving]);
+  }, [startSaving, finishSaving, undoUnsaved]);
 
   // Leave block operations
   const addLeaveBlock = useCallback(async (leaveBlock: Omit<LeaveBlock, 'id'>) => {
@@ -939,8 +825,9 @@ export function useRoadmap() {
 
     // Optimistic update
     const newLeaveBlocks = leaveBlocks.map(l => l.id === leaveId ? updatedLeaveBlock : l);
-    dataRef.current = { ...currentData, leaveBlocks: newLeaveBlocks };
-    setData(dataRef.current);
+    const after = { ...currentData, leaveBlocks: newLeaveBlocks };
+    dataRef.current = after;
+    setData(after);
     startSaving();
 
     try {
@@ -952,14 +839,11 @@ export function useRoadmap() {
       });
       setLastSaved(new Date());
     } catch (error) {
-      dataRef.current = currentData;
-      setData(currentData);
-      setSaveError(error instanceof Error ? error.message : 'Failed to save');
-      throw error;
+      throw undoUnsaved(currentData, after, error);
     } finally {
       finishSaving();
     }
-  }, [startSaving, finishSaving]);
+  }, [startSaving, finishSaving, undoUnsaved]);
 
   const deleteLeaveBlock = useCallback(async (leaveId: string) => {
     const currentData = dataRef.current;

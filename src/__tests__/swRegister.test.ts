@@ -18,6 +18,7 @@ function page(live: Live, store: Record<string, string> = {}) {
   const on: Record<string, (e: unknown) => void> = {};
   const swOn: Record<string, (e: unknown) => void> = {};
   const reg = { update: async () => {}, waiting: null, addEventListener: () => {} };
+  const dataset: Record<string, string> = {};
   const sandbox = {
     window: { addEventListener: (t: string, f: (e: unknown) => void) => { on[t] = f; } } as Record<string, unknown>,
     navigator: {
@@ -29,7 +30,7 @@ function page(live: Live, store: Record<string, string> = {}) {
       },
     },
     location: { hostname: 'roadmap.example', reload: () => { reloads++; } },
-    document: { querySelector: () => ({ getAttribute: () => '/assets/index-A.js' }) },
+    document: { documentElement: { dataset }, querySelector: () => ({ getAttribute: () => '/assets/index-A.js' }) },
     sessionStorage: {
       getItem: (k: string) => store[k] ?? null,
       setItem: (k: string, v: string) => { store[k] = v; },
@@ -50,6 +51,9 @@ function page(live: Live, store: Record<string, string> = {}) {
     load: () => on.load({}),
     fail: async (tagName: string) => { on.error({ target: { tagName } }); await settle(); },
     message: async (type: string) => { swOn.message({ data: { type } }); await settle(); },
+    unlock: () => { dataset.unlocked = 'true'; },
+    lock: () => { dataset.unlocked = 'false'; on['roadmap-locked']({}); },
+    deploy: () => swOn.controllerchange({}),
     reloads: () => reloads,
     checks: () => checks,
   };
@@ -122,5 +126,32 @@ describe('sw-register: a file that fails while the page is loading', () => {
       counts.push(p.reloads());
     }
     expect(counts).toEqual([1, 1, 0]);
+  });
+});
+
+describe('sw-register: a new build taking over', () => {
+  it('reloads a locked page at once', () => {
+    const p = page({});
+    p.deploy();
+    expect(p.reloads()).toBe(1);
+  });
+
+  it('waits on an unlocked page until it is locked, then reloads once', () => {
+    const p = page({});
+    p.unlock();
+    p.deploy();
+    p.deploy();
+    expect(p.reloads()).toBe(0);
+    p.lock();
+    expect(p.reloads()).toBe(1);
+    p.lock();
+    expect(p.reloads()).toBe(1);
+  });
+
+  it('does not reload a page that is locked with no new build waiting', () => {
+    const p = page({});
+    p.unlock();
+    p.lock();
+    expect(p.reloads()).toBe(0);
   });
 });

@@ -42,7 +42,7 @@ export function OfflineBanner({ isOnline }: OfflineBannerProps) {
             <path d="M1 1l22 22M9 9a3 3 0 0 0 4.24 4.24M16.24 16.24A9 9 0 0 0 12 21a9 9 0 0 0-9-9c0-1.34.29-2.61.81-3.76M21 12a9 9 0 0 0-2.81-6.53" />
           </svg>
         ),
-        message: "You're offline. Changes will sync when reconnected.",
+        message: "Cannot reach the server. Changes may not save until it is back.",
         variant: 'offline' as const
       };
     }
@@ -54,7 +54,7 @@ export function OfflineBanner({ isOnline }: OfflineBannerProps) {
             <polyline points="20 6 9 17 4 12" />
           </svg>
         ),
-        message: 'All changes synced',
+        message: 'Connected again',
         variant: 'synced' as const
       };
     }

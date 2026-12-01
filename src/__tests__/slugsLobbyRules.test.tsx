@@ -20,6 +20,9 @@ vi.mock('../api/slugsApi', async (actual) => ({
 }));
 
 const api = await import('../api/slugsApi');
+const { AnswerError } = await import('../api/answer');
+const { Refused } = await import('../api/lanes');
+const { TimeoutError } = await import('../utils/fetchWithTimeout');
 const { SlugsLobby } = await import('../components/slugs/SlugsLobby');
 const { choicesOf, decodeSettings, DEFAULT_SETTINGS, RULES, sameRules, settingsOf, stamped } = await import('../components/slugs/slugsSync');
 
@@ -41,11 +44,11 @@ const lobby = (set: string | undefined, ready = false): SlugsRoom => ({
 let box: HTMLDivElement;
 let root: Root;
 
-async function open(as: string, room: SlugsRoom, inviteCode: string | null = 'QX7Z', inLink = inviteCode !== null) {
+async function open(as: string, room: SlugsRoom, inviteCode: string | null = 'QX7Z', inLink = inviteCode !== null, answers = true) {
   sessionStorage.setItem('roadmap-user-id', as);
   // As SearchFilter does: the invite is read off the link it came in on.
   window.history.replaceState(null, '', inLink ? `/?slugs=${inviteCode}` : '/');
-  vi.mocked(api.getRoom).mockResolvedValue(room);
+  if (answers) vi.mocked(api.getRoom).mockResolvedValue(room);
   box = document.createElement('div');
   document.body.appendChild(box);
   root = createRoot(box);
@@ -66,6 +69,7 @@ async function open(as: string, room: SlugsRoom, inviteCode: string | null = 'QX
 const button = (label: string) => [...box.querySelectorAll('button')].find((b) => b.textContent === label)!;
 
 beforeEach(() => {
+  vi.mocked(api.createRoom).mockClear();
   vi.mocked(api.setSettings).mockClear();
   vi.mocked(api.setReady).mockClear();
   vi.mocked(api.joinRoom).mockClear();
@@ -81,8 +85,8 @@ describe('a new room', () => {
   it('is set up on this client’s rules', async () => {
     await open('session-a', lobby(undefined), null);
     await act(async () => button('Create a room').click());
-    expect(api.setSettings).toHaveBeenCalledTimes(1);
-    const set = vi.mocked(api.setSettings).mock.calls[0][2];
+    expect(api.createRoom).toHaveBeenCalledTimes(1);
+    const set = vi.mocked(api.createRoom).mock.calls[0][2];
     expect(sameRules(set)).toBe(true);
     expect(decodeSettings(set)).toEqual(settingsOf(choicesOf(DEFAULT_SETTINGS)));
   });
@@ -101,9 +105,34 @@ describe('a room on other rules', () => {
     expect(api.setSettings).toHaveBeenCalledWith('QX7Z', 'session-a', `perTeam=2;rules=${RULES}`);
   });
 
-  it('is left alone by the host while it is still being made', async () => {
+  it('is moved by the host when its settings never landed', async () => {
     await open('session-a', lobby(undefined));
-    expect(api.setSettings).not.toHaveBeenCalled();
+    expect(api.setSettings).toHaveBeenCalledTimes(1);
+    expect(sameRules(vi.mocked(api.setSettings).mock.calls[0][2])).toBe(true);
+  });
+
+  it('is asked to move again at each read of it until it has', async () => {
+    vi.useFakeTimers();
+    vi.mocked(api.setSettings).mockRejectedValueOnce(new AnswerError('PUT failed: 502'));
+    // A fresh copy each time, as the database sends.
+    vi.mocked(api.getRoom).mockImplementation(async () => lobby(`perTeam=2;rules=${OTHER}`));
+    await open('session-a', lobby(`perTeam=2;rules=${OTHER}`), 'QX7Z', true, false);
+    expect(api.setSettings).toHaveBeenCalledTimes(1);
+    expect(box.querySelector('[role=alert]')!.textContent).toBe('Cannot reach the room. Check the connection and try again.');
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(api.setSettings).toHaveBeenCalledTimes(2);
+    expect(box.querySelector('[role=alert]')).toBeNull();
+    vi.useRealTimers();
+  });
+
+  it('is asked to move once at a time', async () => {
+    vi.useFakeTimers();
+    vi.mocked(api.setSettings).mockReturnValueOnce(new Promise(() => {}));
+    vi.mocked(api.getRoom).mockImplementation(async () => lobby(`rules=${OTHER}`));
+    await open('session-a', lobby(`rules=${OTHER}`), 'QX7Z', true, false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(api.setSettings).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
   });
 
   it('is left alone, and can be started, when it is on the host’s own rules', async () => {
@@ -130,6 +159,17 @@ describe('a room on other rules', () => {
     expect(api.setReady).toHaveBeenCalledWith('QX7Z', 'session-b', false);
   });
 
+  it('asks for that Ready back again at the next read when the write failed', async () => {
+    vi.useFakeTimers();
+    vi.mocked(api.setReady).mockRejectedValueOnce(new AnswerError('PUT failed: 502'));
+    vi.mocked(api.getRoom).mockImplementation(async () => lobby(`rules=${OTHER}`, true));
+    await open('session-b', lobby(`rules=${OTHER}`, true), 'QX7Z', true, false);
+    expect(api.setReady).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(api.setReady).toHaveBeenCalledTimes(2);
+    vi.useRealTimers();
+  });
+
   it('keeps a guest’s Ready on the host’s rules', async () => {
     await open('session-b', lobby(stamped('perTeam=2'), true));
     expect(api.setReady).not.toHaveBeenCalled();
@@ -149,6 +189,67 @@ describe('an invite link', () => {
     await open('session-b', lobby(stamped('perTeam=2')), 'QX7Z', false);
     expect(api.joinRoom).toHaveBeenCalledTimes(1);
     expect(api.joinRoom).toHaveBeenCalledWith('K2PD', 'session-b', 'Player');
+  });
+});
+
+describe('a room that cannot be reached', () => {
+  const alert = () => box.querySelector('[role=alert]')?.textContent;
+  const status = () => box.querySelector('[role=status]')?.textContent;
+  const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it.each([
+    ['a filter’s page', new AnswerError('PUT slugs/QX7Z failed: 200, and the answer was not the database’s'), 'Cannot reach the room. Check the connection and try again.'],
+    ['no answer in time', new TimeoutError(6000), 'Cannot reach the room. Check the connection and try again.'],
+    ['no connection', new TypeError('Failed to fetch'), 'Cannot reach the room. Check the connection and try again.'],
+    ['the database’s refusal', new Refused('PUT slugs/QX7Z failed: 401 (Permission denied)'), 'The room did not accept that. Reload the page and try again.'],
+    ['a refusal written for a person', new Error('That room is full.'), 'That room is full.'],
+  ])('says so in plain words after %s', async (_, err, words) => {
+    await open('session-a', lobby(undefined), null);
+    vi.mocked(api.createRoom).mockRejectedValueOnce(err);
+    await act(async () => button('Create a room').click());
+    expect(alert()).toBe(words);
+    expect(button('Create a room').disabled).toBe(false);
+  });
+
+  it('is said to be still connecting after two seconds, and no longer once it answers', async () => {
+    await open('session-a', lobby(undefined), null);
+    let fail: (err: Error) => void = () => {};
+    vi.mocked(api.createRoom).mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+    await act(async () => button('Create a room').click());
+    await wait(1_900);
+    expect(status()).toBeUndefined();
+    await wait(200);
+    expect(status()).toBe('Still connecting.');
+    await act(async () => fail(new TimeoutError(6000)));
+    expect(status()).toBeUndefined();
+  });
+
+  it('shows its code, then that it is retrying, and can be left', async () => {
+    vi.mocked(api.getRoom).mockRejectedValue(new AnswerError('GET failed: 403'));
+    await open('session-a', lobby(undefined), null, false, false);
+    await act(async () => button('Create a room').click());
+    expect(box.textContent).toContain('QX7Z');
+    expect(status()).toBe('Opening the room.');
+    await wait(3_000);
+    expect(status()).toBe('Cannot reach the room. Retrying.');
+    await act(async () => button('Leave room').click());
+    expect(button('Create a room').disabled).toBe(false);
+    expect(status()).toBeUndefined();
+    await act(async () => button('Create a room').click());
+    expect(status()).toBe('Opening the room.');
+  });
+
+  it('opens once it can be read', async () => {
+    vi.mocked(api.getRoom).mockRejectedValue(new AnswerError('GET failed: 403'));
+    await open('session-a', lobby(undefined), null, false, false);
+    await act(async () => button('Create a room').click());
+    await wait(3_000);
+    vi.mocked(api.getRoom).mockResolvedValue(lobby(stamped(''), true));
+    await wait(1_000);
+    expect(button('Start').disabled).toBe(false);
   });
 });
 
