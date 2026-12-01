@@ -31,7 +31,7 @@ const BUGGY_SOURCE = FIXED_SOURCE
 
 const ORIGIN = 'https://roadmap.example';
 
-type Req = { url: string; method?: string; mode?: string };
+type Req = { url: string; method?: string; mode?: string; cache?: string };
 
 /** Boot a fresh, isolated service-worker scope from `source`. */
 function instantiate(source: string) {
@@ -172,6 +172,16 @@ describe('service worker — /api/ data requests must never be cached (the fix)'
     const sw = instantiate(FIXED_SOURCE);
     const r = await sw.dispatch({ url: 'https://my-app.firebaseio.com/roadmap.json' });
     expect(r.intercepted).toBe(false);
+  });
+});
+
+describe('service worker — a no-store request goes to the network', () => {
+  it('does NOT answer fetch("/", no-store) from a cached page', async () => {
+    const sw = instantiate(FIXED_SOURCE);
+    await sw.seedCache(`${ORIGIN}/`, 'OLD_BUILD_HTML');
+    expect((await sw.dispatch({ url: `${ORIGIN}/`, cache: 'no-store' })).intercepted).toBe(false);
+    // Control: the same request without no-store is answered from the cache.
+    expect((await sw.dispatch({ url: `${ORIGIN}/` })).body).toBe('OLD_BUILD_HTML');
   });
 });
 

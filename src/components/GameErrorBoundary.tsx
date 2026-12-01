@@ -30,14 +30,18 @@ export class GameErrorBoundary extends Component<Props, State> {
   render() {
     if (this.state.hasError) {
       return (
-        <div style={{
+        <div role="alert" style={{
+          position: 'fixed',
+          inset: 0,
+          zIndex: 11000,
+          background: 'var(--bg-primary)',
+          overflowWrap: 'anywhere',
           display: 'flex',
           flexDirection: 'column',
           alignItems: 'center',
           justifyContent: 'center',
           gap: '1rem',
           padding: '2rem',
-          minHeight: 200,
         }}>
           <span style={{ fontSize: '1.6rem', fontWeight: 600 }}>
             Something went wrong

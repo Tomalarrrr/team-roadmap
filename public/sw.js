@@ -31,8 +31,9 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const { request } = event;
 
-  // Skip non-GET requests
-  if (request.method !== 'GET') return;
+  // Skip non-GET requests, and any that ask for the network (sw-register.js reads
+  // the live HTML that way; an answer from this cache would be the tab's own build)
+  if (request.method !== 'GET' || request.cache === 'no-store') return;
 
   // Skip Firebase/API requests — always go to network.
   // `/api/` covers the same-origin data proxy (/api/db/*, /api/proxy): those
