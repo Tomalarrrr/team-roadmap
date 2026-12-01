@@ -1472,11 +1472,6 @@ export function SlugsGame({ onClose, isSearchOpen, inviteCode }: SlugsGameProps)
   // React's development double-mount would make drop the room at once.
   useEffect(() => () => match?.driver.dispose(), [match]);
 
-  // The engine starts downloading while the setup screen is read.
-  useEffect(() => {
-    void import('./slugsScene');
-  }, []);
-
   // Random never deals the design just played, so a rematch is always somewhere new.
   const lastMap = useRef<MapDesignId | null>(null);
   const start = useCallback(
