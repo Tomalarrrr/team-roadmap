@@ -10,7 +10,17 @@ const Ludo3Game = lazy(() => import('./ludo3/Ludo3Game').then(m => ({ default: m
 const Ludo4Game = lazy(() => import('./ludo4/Ludo4Game').then(m => ({ default: m.Ludo4Game })));
 const SnakeGame = lazy(() => import('./snake/SnakeGame').then(m => ({ default: m.SnakeGame })));
 const SwarmGame = lazy(() => import('./swarm/SwarmGame').then(m => ({ default: m.SwarmGame })));
-const SlugsGame = lazy(() => import('./slugs/SlugsGame').then(m => ({ default: m.SlugsGame })));
+const SlugsGame = lazy(() =>
+  import('./slugs/SlugsGame')
+    .then(m => {
+      console.log('[Slugs] Component loaded successfully');
+      return { default: m.SlugsGame };
+    })
+    .catch(err => {
+      console.error('[Slugs] Component failed to load:', err);
+      throw err;
+    })
+);
 import { GameErrorBoundary } from './GameErrorBoundary';
 import { CyclesiteEmbed } from './CyclesiteEmbed';
 
