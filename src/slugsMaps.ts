@@ -449,12 +449,28 @@ function sky(seed: number, W: number): Uint8Array {
   return seal(out);
 }
 
+type CastlePlan = { rearW: number; rearH: number; wallA: number; keepW: number; keepH: number; wallB: number; wallH: number; frontW: number; frontH: number };
+
+/** A castle's widths and heights, rear tower to front. Both castles are built from the one plan. */
+function castlePlan(g: Rng): CastlePlan {
+  const rearW = pick(g, 50, 62);
+  const rearH = pick(g, 150, 190);
+  const wallA = pick(g, 70, 100);
+  const keepW = pick(g, 100, 120);
+  const keepH = pick(g, 260, 310);
+  const wallB = pick(g, 90, 120);
+  const wallH = pick(g, 105, 125);
+  const frontW = pick(g, 64, 76);
+  const frontH = pick(g, 180, 220);
+  return { rearW, rearH, wallA, keepW, keepH, wallB, wallH, frontW, frontH };
+}
+
 /**
- * One castle facing the enemy. Drawn through `px`, which mirrors it for the
+ * One castle facing the enemy. Drawn through `R`, which mirrors it for the
  * right-hand side, so both castles are the same shape and neither side has
  * the better fort.
  */
-function castle(t: Uint8Array, g: Rng, gy: number, x0: number, mirror: boolean): number {
+function castle(t: Uint8Array, c: CastlePlan, gy: number, x0: number, mirror: boolean): number {
   const W = widthOf(t);
   const R = (a: number, y0: number, b: number, y1: number, v: number) => (mirror ? rect(t, W - 1 - a, y0, W - 1 - b, y1, v) : rect(t, a, y0, b, y1, v));
   const crenels = (a: number, b: number, top: number) => {
@@ -470,15 +486,11 @@ function castle(t: Uint8Array, g: Rng, gy: number, x0: number, mirror: boolean):
       if (k > 0) R(k % 2 ? a + 12 : b - 40, floor, k % 2 ? a + 40 : b - 12, floor + 14, 0);
     }
   };
-  const rearW = pick(g, 50, 62);
-  const rearTop = gy - pick(g, 150, 190);
-  const wallA = pick(g, 70, 100);
-  const keepW = pick(g, 100, 120);
-  const keepTop = gy - pick(g, 260, 310);
-  const wallB = pick(g, 90, 120);
-  const wallTop = gy - pick(g, 105, 125);
-  const frontW = pick(g, 64, 76);
-  const frontTop = gy - pick(g, 180, 220);
+  const { rearW, wallA, keepW, wallB, frontW } = c;
+  const rearTop = gy - c.rearH;
+  const keepTop = gy - c.keepH;
+  const wallTop = gy - c.wallH;
+  const frontTop = gy - c.frontH;
   const k0 = x0 + rearW + wallA;
   const k1 = k0 + keepW;
   const f0 = k1 + wallB;
@@ -513,34 +525,56 @@ function forts(seed: number, W: number): Uint8Array {
   const g = rng(seed, 3);
   const t = new Uint8Array(W * H);
   const gy = pick(g, 450, 490);
-  const x0 = pick(g, 50, 110);
-  const moat = pick(g, 150, 230);
+  let x0 = pick(g, 50, 110);
+  let moat = pick(g, 150, 230);
+  let isle = pick(g, 40, 60);
+  const isleTop = pick(g, 520, 560);
+  const stump = pick(g, 60, 110);
+  const plan = castlePlan({ rng: g.rng });
+  // The moat's slope starts `shoulder` px behind the bank; `stub` is the shortest bridge end.
+  let shoulder = 160;
+  let slope = 140;
+  let stub = 90;
+  if (W < FIELD_W.regular) {
+    // A castle laid out for the regular field is deeper than half a small one,
+    // and stood both over the moat. The towers keep their width, or their rooms
+    // would be too narrow to stand in; the walls between them, the moat and its
+    // islet shrink with the field, and what is left over is the outer ground.
+    plan.wallA = fit(plan.wallA, W);
+    plan.wallB = fit(plan.wallB, W);
+    const depth = plan.rearW + plan.wallA + plan.keepW + plan.wallB + plan.frontW;
+    // 90 px of bank between the front tower and the moat, 20 px of ground behind the castle.
+    const spare = W / 2 - 90 - depth;
+    // No narrower than 120, so the bridge ends stay clear of the islet's tower.
+    moat = Math.min(Math.max(120, fit(moat, W)), spare - 20);
+    x0 = Math.max(20, Math.min(fit(x0, W), spare - moat));
+    isle = fit(isle, W);
+    shoulder = fit(shoulder, W);
+    // As deep at the bank as on the regular field, over the shorter slope.
+    slope = fit(fit(slope, W), W);
+    stub = fit(stub, W);
+  }
   const bank = W / 2 - moat;
   for (let x = 0; x < W; x++) {
     const d = Math.abs(x - W / 2);
     const s = x < W / 2 ? seed + 1 : seed + 2;
     let top = gy + 4 + wave(x, 90, 14, s) + wave(x, 23, 4, s + 9);
-    if (d < moat + 160) top += Math.trunc(((moat + 160 - d) * (moat + 160 - d)) / 140);
+    if (d < moat + shoulder) top += Math.trunc(((moat + shoulder - d) * (moat + shoulder - d)) / slope);
     column(t, x, top, H - 1, 1);
   }
   // Islet in the moat with the stump of an old tower on it.
-  const isle = pick(g, 40, 60);
-  const isleTop = pick(g, 520, 560);
   for (let dx = -isle - 40; dx <= isle + 40; dx++) {
     const d = Math.max(0, Math.abs(dx) - isle);
     column(t, W / 2 + dx, isleTop + Math.trunc((d * d) / 12) + wave(dx, 17, 4, seed + 3), H - 1, 1);
   }
-  const stump = pick(g, 60, 110);
   for (let dx = -22; dx <= 22; dx++) column(t, W / 2 + dx, isleTop - stump + (hash(dx >> 2, 7, seed) & 15), isleTop, 1);
   const land = seal(smooth(warp(t, 4, 20, seed + 4)));
 
-  // Mirrored castles from one copy of the generator.
-  const cg = { rng: g.rng };
-  castle(land, { rng: cg.rng }, gy, x0, false);
-  const front = castle(land, { rng: cg.rng }, gy, x0, true);
+  castle(land, plan, gy, x0, false);
+  const front = castle(land, plan, gy, x0, true);
   const frontL = W - 1 - front;
   // A broken bridge reaching out from each bank, on a pier.
-  const reach = pick(g, 90, Math.max(90, moat - 70));
+  const reach = pick(g, stub, Math.max(stub, moat - 70));
   for (const side of [-1, 1]) {
     const a = side < 0 ? Math.min(frontL + 30, bank - 40) : W - 1 - Math.min(frontL + 30, bank - 40);
     const b = side < 0 ? bank + reach : W - 1 - bank - reach;

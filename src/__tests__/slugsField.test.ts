@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { FIELD_W, H, ONE, advance, newGame, px, solidAt, widthOf, type FieldSize, type SlugsState } from '../slugsGameLogic';
+import { FIELD_W, H, ONE, WATER_START, advance, newGame, px, solidAt, widthOf, type FieldSize, type SlugsState } from '../slugsGameLogic';
 import { buildMap, MAP_DESIGN_IDS } from '../slugsMaps';
 import { decodeSettings, optionsOf } from '../components/slugs/slugsSync';
 import { mapCover } from '../components/slugs/menuArt';
@@ -67,6 +67,27 @@ describe('field sizes', () => {
     for (let i = 0; i < at.length; i++) for (let j = i + 1; j < at.length; j++) closest = Math.min(closest, Math.hypot(at[i][0] - at[j][0], at[i][1] - at[j][1]));
     expect(closest).toBeGreaterThanOrEqual(12);
   });
+
+  it('twin forts on a small field keep the moat between the castles', () => {
+    const W = FIELD_W.small;
+    for (let seed = 1; seed <= 12; seed++) {
+      const t = buildMap('forts', seed, W);
+      const air = (x: number, y: number) => t[y * W + x] === 0;
+      // Row 400 is above the ground, the bridges and the islet's stump, and below every front tower's top.
+      let a = W / 2;
+      let b = W / 2;
+      while (a > 0 && air(a - 1, 400)) a--;
+      while (b < W - 1 && air(b + 1, 400)) b++;
+      const water = [[W / 2 - 250, W / 2], [W / 2, W / 2 + 250]].map(([from, to]) => {
+        let n = 0;
+        for (let x = from; x < to; x++) if (air(x, WATER_START - 2)) n++;
+        return n;
+      });
+      expect([seed, b - a >= 400, Math.min(...water) >= 20]).toEqual([seed, true, true]);
+    }
+    const s = newGame(5, Array.from({ length: 6 }, (_, i) => PEOPLE[i % 2]), 8, { field: 'small', map: 'forts', mines: 0, barrels: 0, crates: false });
+    expect(s.slugs).toHaveLength(48);
+  }, 60_000);
 
   it('a room carries the field, and one from before fields is regular', () => {
     expect(['field=0', 'field=1', 'field=2', ''].map((set) => optionsOf(decodeSettings(set)!, 7).field)).toEqual(['small', 'regular', 'large', 'regular']);
