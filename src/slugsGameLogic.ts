@@ -1476,9 +1476,10 @@ export function placeSlugs(state: SlugsState): boolean {
     [spots, order, 1],
     [spots, order, 2],
     [sweep, together, 2],
-    // Six teams of eight on a small field: shoulder to shoulder rather than building land after land.
-    [sweep, together, 3],
   ];
+  // Six teams of eight on a small field: shoulder to shoulder rather than building land after land. A wider
+  // field has the room, and takes another land sooner than seat enemies an eighth of the gap apart.
+  if (W < FIELD_W.regular) tries.push([sweep, together, 3]);
   for (const [ground, slugs, relax] of tries) {
     const enemyGap = ENEMY_GAP >> relax;
     // The last pass still keeps two regular slugs apart.
