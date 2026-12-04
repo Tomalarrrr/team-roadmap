@@ -8,7 +8,7 @@
 // several big blasts at once inside the frame budget.
 
 import type * as Phaser from 'phaser';
-import { BUILD, KEY, ONE, SLUG_HALF_H, cosDeg, px, sinDeg, solidAt } from '../../slugsGameLogic';
+import { BUILD, GEYSER_HALF, GEYSER_HIGH, GEYSER_RUMBLE, GEYSER_SPOUT, KEY, ONE, SLUG_HALF_H, cosDeg, px, sinDeg, solidAt } from '../../slugsGameLogic';
 import type { BoomSource, Build, ObjKind, ProjKind, Slug, SlugEvent, SlugsState, WeaponId } from '../../slugsGameLogic';
 import { heldMuzzle, SLUG_COLOURS } from './slugArt';
 import { THEMES } from './slugThemes';
@@ -44,10 +44,15 @@ export function blastStyle(r: number, source: BlastSource | null): BlastStyle {
     case 'bit':
     case 'mortar':
     case 'hailstone':
+    case 'conker':
+    case 'conkerhalf':
       return 'bomblet';
+    case 'marble':
+      return 'pellet';
     case 'dynamite':
     case 'jar':
     case 'snail':
+    case 'bathtub':
       return 'big';
     default:
       break;
@@ -144,6 +149,20 @@ export function blastRecipe(style: BlastStyle, r: number, reduced: boolean, lean
 
 type FrameName = 'blob' | 'puff' | 'burst' | 'ring' | 'chunk0' | 'chunk1' | 'chunk2' | 'chunk3' | 'spark' | 'drop' | 'line' | 'dot' | 'bubble';
 const CHUNKS = ['chunk0', 'chunk1', 'chunk2', 'chunk3'] as const;
+const CHUNKY: ReadonlySet<FrameName> = new Set(CHUNKS);
+
+/** Most times a chunk bounces, and the speed down (px/s) it must land at to bounce at all. */
+const HOPS = 2;
+const HOP_SPEED = 110;
+
+/**
+ * A chunk's speed after it lands at (vx, vy) px/s having bounced `hops` times already: up off the
+ * land at a third of the speed it came down, and slowed along it; null once it should lie still.
+ */
+export function rebound(vx: number, vy: number, hops: number): { vx: number; vy: number } | null {
+  if (hops >= HOPS || vy < HOP_SPEED) return null;
+  return { vx: vx * 0.6, vy: -vy * 0.38 };
+}
 
 /** Frame boxes in the atlas at scale 1: x, y, w, h. A sharper atlas multiplies them all. */
 const FRAMES: Record<FrameName, readonly [number, number, number, number]> = {
@@ -422,6 +441,8 @@ interface Part extends Required<Omit<Spawn, 'ramp' | 'delay'>> {
   age: number;
   ramp: readonly number[] | null;
   landed: number;
+  /** Times it has bounced off the land. */
+  hops: number;
 }
 
 class Pool {
@@ -621,7 +642,7 @@ export class SlugFx {
       live: true, frame: o.frame, x: o.x, y: o.y, vx: o.vx ?? 0, vy: o.vy ?? 0, g: o.g ?? 0, drag: o.drag ?? 0, wind: o.wind ?? 0,
       life: o.life, age: -(o.delay ?? 0), s0: o.s0, s1, s2: o.s2 ?? s1, grow: o.grow ?? 1, a0: o.a0 ?? 1, a1: o.a1 ?? 0,
       hold: o.hold ?? 0, rot: o.rot ?? Math.random() * Math.PI * 2, vr: o.vr ?? 0, align: o.align ?? false, stretch: o.stretch ?? 1,
-      squash: o.squash ?? 1, tint: o.tint ?? WHITE, ramp: o.ramp ?? null, land: o.land ?? false, water: o.water ?? false, landed: -1,
+      squash: o.squash ?? 1, tint: o.tint ?? WHITE, ramp: o.ramp ?? null, land: o.land ?? false, water: o.water ?? false, landed: -1, hops: 0,
       k: this.k,
     });
     part.img.setTexture(this.atlas, o.frame).setTint(o.ramp ? o.ramp[0] : part.tint).setVisible(false);
@@ -670,6 +691,24 @@ export class SlugFx {
         break;
       case 'salt':
         this.salt(e.x, e.y, e.r);
+        break;
+      case 'gulp':
+        this.gulp(e.x, e.y, e.r);
+        break;
+      case 'mud':
+        this.mud(e.x, e.y, e.r);
+        break;
+      case 'geyser':
+        this.geyser(e.x, e.y, e.spout, now);
+        break;
+      case 'harpoon':
+        this.harpoon(e, now);
+        break;
+      case 'wash':
+        this.wash(e.x, e.y, e.r);
+        break;
+      case 'catch':
+        this.spawn('flash', { frame: 'ring', x: e.x, y: e.y, life: 220, s0: 3, s1: 12, grow: 1, a0: 0.8, a1: 0, rot: 0, tint: 0xfff4cf });
         break;
       case 'dud':
         this.dud(e.x, e.y);
@@ -1031,6 +1070,26 @@ export class SlugFx {
     }
   }
 
+  /**
+   * Something heavy coming down on the land at `speed` px a tick: dust out both ways along the ground, and a crumb
+   * or two. `size` is how much bigger than a regular slug it is, so a huge one's landing throws up more.
+   */
+  thud(x: number, y: number, speed: number, size = 1) {
+    for (let i = 0; i < this.n(Math.min(6, 2 + speed / 2)); i++) {
+      const dir = i % 2 === 0 ? 1 : -1;
+      this.spawn('smoke', {
+        frame: 'puff', x: x + dir * rand(0, 3) * size, y: y - 1, vx: dir * rand(20, 30 + speed * 4) * size, vy: -rand(5, 20), drag: 3,
+        life: rand(450, 700), s0: 2.5 * size, s1: rand(5, 7) * size, a0: 0.65, hold: 0.2, tint: mix(pick(this.soil), WHITE, 0.5),
+      });
+    }
+    for (let i = 0; i < this.n(speed > 6 ? 3 : 1); i++) {
+      this.spawn('debris', {
+        frame: pick(CHUNKS), x: x + rand(-4, 4) * size, y: y - 1, vx: rand(-50, 50), vy: -rand(40, 60 + speed * 8), g: 600, life: 700,
+        s0: rand(1, 1.6) * Math.sqrt(size), vr: rand(-10, 10), tint: pick(this.soil), land: true, hold: 0.6,
+      });
+    }
+  }
+
   private groundPuff(x: number, y: number, count: number) {
     for (let i = 0; i < this.n(count); i++) {
       const dir = i % 2 === 0 ? 1 : -1;
@@ -1144,6 +1203,128 @@ export class SlugFx {
     }
   }
 
+  /**
+   * A harpoon: the line out from the gun, then, for as long as the reel takes, the line from the shooter to what it
+   * caught, redrawn every frame so it follows the catch in. Land caught pulls the shooter, so it is the far end that stays.
+   */
+  private harpoon(e: Extract<SlugEvent, { k: 'harpoon' }>, now: number) {
+    const s = this.state!;
+    const caught = e.on === 'slug' ? s.slugs.find((g) => g.alive && g.id !== e.id && Math.abs(px(g.x) - e.x1) <= 8 && Math.abs(px(g.y) - e.y1) <= 12) : undefined;
+    const obj = e.on === 'obj' ? s.objs.find((o) => Math.abs(px(o.x) - e.x1) <= 8 && Math.abs(px(o.y) - e.y1) <= 10) : undefined;
+    const line = (x0: number, y0: number, x1: number, y1: number, life: number) => {
+      const len = Math.hypot(x1 - x0, y1 - y0);
+      if (len < 2) return;
+      this.spawn('flash', {
+        frame: 'line', x: (x0 + x1) / 2, y: (y0 + y1) / 2, vx: ((x1 - x0) / len) * 0.001, vy: ((y1 - y0) / len) * 0.001, life, s0: 0.9,
+        align: true, stretch: len / 0.9, a0: 1, a1: 1, hold: 1, tint: 0x8a6a3a,
+      });
+    };
+    const muzzle = this.muzzle(s);
+    line(muzzle ? muzzle.x : e.x0, muzzle ? muzzle.y : e.y0, e.x1, e.y1, e.on === 'none' ? 260 : 120);
+    if (e.on === 'none') return;
+    this.bounce(e.x1, e.y1);
+    const id = e.id;
+    let endX = e.x1;
+    let endY = e.y1;
+    this.emitters.push({
+      until: now + 700, every: 16, next: now,
+      emit: () => {
+        const cur = this.state!;
+        const me = cur.slugs[id];
+        if (caught) {
+          const g = cur.slugs[caught.id];
+          endX = px(g.x);
+          endY = px(g.y);
+        } else if (obj) {
+          const o = cur.objs.find((q) => q.id === obj.id);
+          if (o) {
+            endX = px(o.x);
+            endY = px(o.y);
+          }
+        }
+        if (Math.hypot(endX - px(me.x), endY - px(me.y)) > 14) line(px(me.x), px(me.y) - 2, endX, endY, 24);
+      },
+    });
+  }
+
+  /** A bathtub's water: a sheet of spray thrown out both ways along the ground, and bubbles. */
+  private wash(x: number, y: number, r: number) {
+    const spray = mix(this.water, WHITE, 0.55);
+    this.splash(x, y, true);
+    for (let i = 0; i < this.n(36); i++) {
+      const side = i % 2 ? 1 : -1;
+      const v = rand(0.6, 1.6) * r;
+      this.spawn('debris', {
+        frame: 'dot', x: x + side * rand(0, 10), y: y - 2, vx: side * v, vy: -rand(60, 220), g: 600, drag: 0.6, life: rand(700, 1200),
+        s0: rand(1.6, 3), a0: 0.95, a1: 0.2, hold: 0.6, tint: i % 3 ? spray : WHITE, land: true, water: true,
+      });
+    }
+    for (let i = 0; i < this.n(10); i++) {
+      this.spawn('flash', {
+        frame: 'ring', x: x + rand(-r / 3, r / 3), y: y - rand(4, 30), vy: -rand(10, 30), life: rand(500, 900), s0: rand(2, 4), s1: rand(4, 7),
+        grow: 1, a0: 0.8, a1: 0, rot: 0, tint: WHITE,
+      });
+    }
+  }
+
+  /** A plughole's gulp: a ring closing in from where it drags from, and water drawn in along it. */
+  private gulp(x: number, y: number, r: number) {
+    this.spawn('flash', { frame: 'ring', x, y, life: 320, s0: r * 2, s1: 6, grow: 1, a0: 0, a1: 0.7, rot: 0, tint: mix(this.water, WHITE, 0.5) });
+    for (let i = 0; i < this.n(14); i++) {
+      const a = Math.random() * Math.PI * 2;
+      const d = rand(0.5, 1) * r;
+      // Started out round the hole and sent in, with a twist, so they spiral rather than fall straight in.
+      this.spawn('smoke', {
+        frame: 'puff', x: x + Math.cos(a) * d, y: y + Math.sin(a) * d * 0.5, vx: -Math.cos(a - 0.6) * d * 2.2, vy: -Math.sin(a - 0.6) * d * 1.1,
+        drag: 2, life: rand(380, 520), s0: 3, s1: 1, a0: 0.75, a1: 0, hold: 0.3, tint: mix(this.water, WHITE, 0.35),
+      });
+    }
+  }
+
+  /** A mud pie bursting into its lump: wet clods thrown out, falling back onto it. */
+  private mud(x: number, y: number, r: number) {
+    for (let i = 0; i < this.n(16); i++) {
+      const a = Math.random() * Math.PI * 2;
+      this.spawn('debris', {
+        frame: pick(CHUNKS), x: x + Math.cos(a) * r * 0.8, y: y + Math.sin(a) * r * 0.8, vx: Math.cos(a) * rand(40, 110), vy: Math.sin(a) * rand(40, 110) - 60,
+        g: 600, life: rand(600, 1000), s0: rand(1.4, 2.4), vr: rand(-10, 10), tint: pick([0x6b4a2b, 0x4e3520, 0x7d5a36]), land: true, hold: 0.6,
+      });
+    }
+  }
+
+  /** A geyser: steam wisps from the ground while it rumbles, then a column of spray for as long as it spouts. */
+  private geyser(x: number, y: number, spout: boolean, now: number) {
+    const spray = mix(this.water, WHITE, 0.6);
+    if (!spout) {
+      this.emitters.push({
+        until: now + (GEYSER_RUMBLE * 20), every: this.thin ? 120 : 60, next: now,
+        emit: () => this.spawn('smoke', {
+          frame: 'puff', x: x + rand(-4, 4), y: y - 1, vx: rand(-6, 6), vy: -rand(15, 35), drag: 1, wind: this.windStep() * 4, life: rand(500, 800),
+          s0: 2, s1: rand(5, 8), a0: 0.5, hold: 0.2, tint: 0xe9eef0,
+        }),
+      });
+      return;
+    }
+    this.splash(x, y, true);
+    this.emitters.push({
+      until: now + GEYSER_SPOUT * 20, every: this.thin ? 30 : 15, next: now,
+      emit: () => {
+        for (let i = 0; i < 2; i++) {
+          // Fast enough to reach the column's top under the particles' own gravity: v = sqrt(2 g h).
+          const v = Math.sqrt(2 * 520 * GEYSER_HIGH) * rand(0.85, 1.15);
+          this.spawn('debris', {
+            frame: 'dot', x: x + rand(-GEYSER_HALF, GEYSER_HALF) * 0.6, y: y - 2, vx: rand(-25, 25), vy: -v, g: 520, life: rand(900, 1300),
+            s0: rand(1.6, 2.8), a0: 0.9, a1: 0.2, hold: 0.6, tint: i ? spray : WHITE, water: true,
+          });
+        }
+        this.spawn('smoke', {
+          frame: 'puff', x: x + rand(-6, 6), y: y - rand(0, GEYSER_HIGH), vx: rand(-15, 15), vy: -rand(20, 50), drag: 1.5, wind: this.windStep() * 4,
+          life: rand(500, 900), s0: 4, s1: rand(9, 14), a0: 0.45, hold: 0.2, tint: 0xf2f6f7,
+        });
+      },
+    });
+  }
+
   private dud(x: number, y: number) {
     for (let i = 0; i < this.n(4); i++) {
       this.spawn('smoke', {
@@ -1221,6 +1402,9 @@ export class SlugFx {
         });
       }
       // A lit fuse fizzes at the stick's top; the stick lies on its side once it has come to rest.
+      if (p.kind === 'marble' && Math.random() < (this.thin ? 0.4 : 0.8)) {
+        this.spawn('flash', { frame: 'dot', x, y, life: 160, s0: 1.4, s1: 0.4, a0: 0.6, a1: 0, tint: 0xcfe6f2 });
+      }
       if (p.kind === 'dynamite' && Math.random() < (this.thin ? 0.3 : 0.6)) {
         const tipX = p.rest ? x + 7 : x;
         const tipY = p.rest ? y - 1 : y - 7;
@@ -1325,9 +1509,17 @@ export class SlugFx {
           p.y += p.vy * dt;
           p.rot += p.vr * dt;
           if (p.land && p.vy > 0 && solidAt(t, Math.round(p.x), Math.round(p.y))) {
-            p.landed = p.age;
             // Land on the surface, not inside it, and lie there for the rest of its fade.
             for (let k = 0; k < 4 && solidAt(t, Math.round(p.x), Math.round(p.y) - 1); k++) p.y -= 1;
+            // Chunks of land and spent cases are hard: they skip once or twice before they lie still.
+            const back = CHUNKY.has(p.frame) ? rebound(p.vx, p.vy, p.hops) : null;
+            if (back) {
+              p.vx = back.vx;
+              p.vy = back.vy;
+              p.vr *= -0.6;
+              p.hops++;
+              p.y -= 1;
+            } else p.landed = p.age;
           }
           if (p.water && p.vy > 0 && p.y > water) {
             pool.release(p);

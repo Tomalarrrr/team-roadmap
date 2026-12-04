@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { advance, cloneState, KEY, newGame, ONE, px, SLUG_HALF_H, W } from '../slugsGameLogic';
+import { FIELD_W, advance, cloneState, KEY, newGame, ONE, px, SLUG_HALF_H } from '../slugsGameLogic';
 import type { Proj, SlugsState } from '../slugsGameLogic';
+
+const W = FIELD_W.regular;
 
 // A jar's fuse burns to its last tick and then waits for the jar to come to rest.
 // It used to rest only on land, so one sitting on a slug's head never went off,

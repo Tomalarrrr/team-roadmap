@@ -2,7 +2,9 @@
 // held weapon, projectile and theme on one page, with paint timings, so the
 // drawing can be judged by eye. Open /slugs-art.html under `npm run dev`.
 import './index.css';
-import { buildTerrain, carve, H, W, WATER_START, WEAPONS } from './slugsGameLogic';
+import { buildTerrain, carve, FIELD_W, H, TEAM_COLORS, WATER_START, WEAPONS } from './slugsGameLogic';
+
+const W = FIELD_W.regular;
 import {
   drawGravestone,
   drawHeldWeapon,
@@ -23,9 +25,10 @@ import {
   type SlugPose,
 } from './components/slugs/slugArt';
 import { THEME_IDS, THEMES, type ThemeId } from './components/slugs/slugThemes';
+import { WEAR, WEAR_IDS } from './components/slugs/slugWear';
 
 const ANIMS: SlugAnim[] = ['idle', 'aim', 'crawl', 'jump', 'fall', 'hurt', 'win', 'dead', 'drown'];
-const PROJECTILES = ['shell', 'missile', 'homing', 'borer', 'mortar', 'grenade', 'cluster', 'bit', 'pod', 'seed', 'jar', 'dynamite', 'snail', 'stone', 'mine', 'barrel', 'sticky', 'puffball', 'salt', 'hailstone', 'something-new'];
+const PROJECTILES = ['shell', 'missile', 'homing', 'borer', 'mortar', 'grenade', 'cluster', 'bit', 'pod', 'seed', 'jar', 'dynamite', 'snail', 'stone', 'mine', 'barrel', 'sticky', 'puffball', 'salt', 'hailstone', 'conker', 'conkerhalf', 'plughole', 'geyser', 'mudpie', 'boomerang', 'marble', 'skimmer', 'bathtub', 'something-new'];
 
 const root = document.getElementById('root')!;
 root.style.cssText = 'padding:16px;font:13px system-ui,sans-serif;color:#222;background:#f3f1ec;min-height:100vh';
@@ -153,6 +156,70 @@ for (const hat of HAT_IDS) {
 cell(hats, 'tophat, win', 32, 4, (ctx, t) => drawSlug(ctx, pose('win', t, { hat: 'tophat' })));
 cell(hats, 'miner, dead', 32, 4, (ctx, t) => drawSlug(ctx, pose('dead', t, { hat: 'miner' })));
 
+// The five builds' scales (slugFx buildScale), smallest first: an outfit has to read on all of them.
+const BUILD_SCALES = [0.5, 0.75, 1, 1.25, 1.75];
+const STRIP_W = BUILD_SCALES.reduce((w, s) => w + 26 * s + 2, 0);
+const STRIP_H = 53;
+const STRIP_RES = 4;
+const strips: ((t: number) => void)[] = [];
+
+/** One slug at each build's size, side by side on one ground line. */
+function strip(box: HTMLElement, label: string, extra: Partial<SlugPose>): void {
+  const wrap = document.createElement('figure');
+  wrap.style.cssText = 'margin:0;text-align:center';
+  const c = document.createElement('canvas');
+  c.width = STRIP_W * STRIP_RES;
+  c.height = STRIP_H * STRIP_RES;
+  c.style.cssText = `background:#cfe3ec;display:block;width:${STRIP_W * 1.3}px;height:${STRIP_H * 1.3}px`;
+  const cap = document.createElement('figcaption');
+  cap.textContent = label;
+  cap.style.cssText = 'font-size:11px;color:#555';
+  wrap.append(c, cap);
+  box.append(wrap);
+  const ctx = c.getContext('2d')!;
+  strips.push((t) => {
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, c.width, c.height);
+    let x = 0;
+    for (const s of BUILD_SCALES) {
+      ctx.setTransform(STRIP_RES * s, 0, 0, STRIP_RES * s, (x + 15 * s + 1) * STRIP_RES, (STRIP_H - 2 - 8 * s) * STRIP_RES);
+      drawSlug(ctx, pose('idle', t, extra));
+      x += 26 * s + 2;
+    }
+  });
+}
+
+const outfitBoxes: HTMLElement[] = [];
+const outfitSheet = section(`Outfits: ${HAT_IDS.length} hats and ${WEAR_IDS.length} costume pieces, each at the five sizes`);
+HAT_IDS.forEach((hat, k) => strip(outfitSheet, hat, { hat, band: TEAM_COLORS[k % TEAM_COLORS.length] }));
+WEAR_IDS.forEach((id, k) => strip(outfitSheet, `${id} (${WEAR[id].slot})`, { wear: [id], band: TEAM_COLORS[k % TEAM_COLORS.length] }));
+outfitBoxes.push(outfitSheet);
+
+// Every piece through every pose, a few at a time so each pose is one cell.
+const DRESSED: { hat: string; wear: string[] }[] = [
+  { hat: 'wizard', wear: ['glasses', 'scarf', 'backpack'] },
+  { hat: 'tophat', wear: ['monocle', 'cape', 'bowtie'] },
+  { hat: 'tricorn', wear: ['patch', 'scarf', 'snailshell'] },
+  { hat: 'nightcap', wear: ['goggles', 'cape'] },
+];
+DRESSED.forEach((outfit, k) => {
+  const row = section(`Dressed: ${outfit.hat}, ${outfit.wear.join(', ')}`);
+  const band = TEAM_COLORS[k % TEAM_COLORS.length];
+  for (const anim of ANIMS) {
+    cell(row, anim, 36, 4, (ctx, t) => {
+      const weapon = anim === 'aim' ? 'bazooka' : undefined;
+      drawSlug(ctx, pose(anim, t, { ...outfit, band, weapon }));
+      if (weapon) drawHeldWeapon(ctx, weapon, 20, 1);
+    });
+  }
+  cell(row, 'crawl left', 36, 4, (ctx, t) => drawSlug(ctx, pose('crawl', t, { ...outfit, band, facing: -1 })));
+  for (const mood of ['worried', 'glad', 'dismayed', 'dazed'] as const) {
+    cell(row, mood, 36, 4, (ctx, t) => drawSlug(ctx, pose('idle', t, { ...outfit, band, mood })));
+  }
+  cell(row, 'idle 1×', 36, 1, (ctx, t) => drawSlug(ctx, pose('idle', t, { ...outfit, band })));
+  outfitBoxes.push(row);
+});
+
 const AIMS = [-60, -20, 0, 30, 70];
 for (const weapon of WEAPONS) {
   const row = section(`Held: ${weapon}`);
@@ -223,6 +290,7 @@ function frame(now: number) {
     a.ctx.setTransform(a.scale, 0, 0, a.scale, (a.size / 2) * a.scale, (a.size / 2) * a.scale);
     a.draw(a.ctx, now);
   }
+  for (const draw of strips) draw(now);
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
@@ -333,3 +401,9 @@ picker.onchange = () => show([picker.value as ThemeId]);
 seedInput.onchange = () => show([picker.value as ThemeId]);
 allBtn.onclick = () => show(THEME_IDS);
 show([new URLSearchParams(location.search).get('theme') as ThemeId ?? 'tropical'].filter((id) => id in THEMES));
+
+// `?only=outfits` leaves just the outfit sections, so the whole sheet fits one screen.
+if (new URLSearchParams(location.search).get('only') === 'outfits') {
+  const keep = new Set<Element>(outfitBoxes.flatMap((box) => [box, box.previousElementSibling!]));
+  for (const el of root.children) if (!keep.has(el)) (el as HTMLElement).style.display = 'none';
+}

@@ -10,7 +10,7 @@
 
 import * as Phaser from 'phaser';
 import {
-  BOOST, CHARGE_TICKS, GIRDER_HALF, GIRDER_REACH, H, HAIL_GAP, HAIL_STONES, HAIL_STRAY, KEY, ONE, SLUG_HALF_H, TEAM_COLORS, TICK_MS, W, WEAPON, cosDeg, crateKind, placeSpot, px,
+  BOOST, CHARGE_TICKS, GEYSER_HALF, GIRDER_HALF, GIRDER_REACH, H, HAIL_GAP, HAIL_STONES, HAIL_STRAY, KEY, ONE, SLUG_HALF_H, TEAM_COLORS, TICK_MS, WEAPON, widthOf, cosDeg, crateKind, placeSpot, px,
   shotEnd, shotRange, sinDeg, solidAt,
 } from '../../slugsGameLogic';
 import type { Act, Input, Slug, SlugEvent, SlugsState } from '../../slugsGameLogic';
@@ -19,10 +19,13 @@ import {
   drawCrate, drawGravestone, drawHeldWeapon, dugColours, drawJetpack, drawObject, drawParachute, mineLit, drawProjectileBody, drawRope, drawSlug, LAND_RES, paintBackground, paintTerrain, repaintArea, rewindTerrain,
   projectileFlickers, projectileSpin,
 } from './slugArt';
-import type { SlugPose } from './slugArt';
+import type { SlugMood, SlugPose } from './slugArt';
 import { drawWaterInto, skyDrift, waterLook } from './slugBackdrop';
 import type { WaterLook } from './slugBackdrop';
 import { SlugFx, buildScale, groundTilt, leanedPicture, prefersReducedMotion } from './slugFx';
+import { MOOD_MS, THUD_SPEED, danger, gaze, hop, jelly, popSwell, popupScale, popupSize, reactions } from './slugMood';
+import { outfitOf } from './slugOutfits';
+import type { Outfit } from './slugOutfits';
 import { LandLayer } from './slugLand';
 import { REPLAY_RATE, noteFrame, planReplay, startLog, stepReplay } from './slugsReplay';
 import type { Replay, TurnLog } from './slugsReplay';
@@ -31,6 +34,9 @@ import type { ThemeId } from './slugThemes';
 import { drawMotes, easeWind, stepMotes } from './slugWind';
 import type { Mote } from './slugWind';
 import { ZipLayer } from './slugZipLayer';
+import type { ZipHost } from './slugZipLayer';
+import { drawSpring } from './slugFixtureArt';
+import { FixtureLayer } from './slugFixtureLayer';
 
 export interface SceneHooks {
   driver: GameDriver;
@@ -86,8 +92,6 @@ const TURN_MS = 110;
 /** The laser sight's line. It is drawn over a dark line, which keeps it readable against the red team and red ground. */
 const LASER = 0xd8433a;
 const SQUASH_MS = 180;
-/** A hat per team, in team-colour order, so a team reads by its heads as well as its neck bands. */
-const TEAM_HATS = ['beanie', 'tophat', 'leaf', 'miner', 'bandana', 'acorn'];
 /** World px a slug's picture is drawn in, centred on its middle: room for a raised weapon and a hat. */
 const CELL = 48;
 /** Slug textures are taller than wide, the slug's centre FEET px down, to leave room for a parachute overhead. */
@@ -108,6 +112,8 @@ interface Grave {
   vy: number;
   img: Phaser.GameObjects.Image;
   tex: Phaser.Textures.CanvasTexture;
+  /** When it last came down hard, for its squash; -1e9 before. */
+  thudAt: number;
 }
 
 interface Sinking {
@@ -117,6 +123,9 @@ interface Sinking {
   img: Phaser.GameObjects.Image;
   tex: Phaser.Textures.CanvasTexture;
   pose: SlugPose;
+  scale: number;
+  /** The frame of its struggle last painted. */
+  beat: number;
 }
 
 interface Popup {
@@ -124,6 +133,9 @@ interface Popup {
   x: number;
   y: number;
   born: number;
+  /** The slug hurt, and the damage shown, so hits on it in quick succession add up in one number. */
+  id: number;
+  dmg: number;
 }
 
 interface SlugView {
@@ -150,6 +162,12 @@ interface SlugView {
   mode: Slug['mode'];
   vy: number;
   kickAt: number;
+  /** The damage of the last hit, which sets how hard it wobbles. */
+  hurtDmg: number;
+  /** A reaction to an event (see slugMood.ts reactions), shown until moodUntil. */
+  mood: SlugMood | null;
+  moodAt: number;
+  moodUntil: number;
 }
 
 class SlugsScene extends Phaser.Scene {
@@ -161,13 +179,16 @@ class SlugsScene extends Phaser.Scene {
   /** prefers-reduced-motion, read once when the match starts. */
   private reduced = prefersReducedMotion();
   private zips!: ZipLayer;
+  private fixtures!: FixtureLayer;
+  /** When each spring pad last threw something, by its id, for the board's kick. */
+  private sprungAt = new Map<number, number>();
   private pace = { from: -1, frames: 0, after: -1, slow: 0 };
   private bgCam!: Phaser.Cameras.Scene2D.Camera;
   private worldCam!: Phaser.Cameras.Scene2D.Camera;
   private uiCam!: Phaser.Cameras.Scene2D.Camera;
 
   // The camera, kept here rather than in Phaser's follow: its centre in world px and its canvas px per world px.
-  private cx = W / 2;
+  private cx = 0;
   private cy = H / 2;
   private zoom = 1;
   private userZoom = 0;
@@ -219,10 +240,22 @@ class SlugsScene extends Phaser.Scene {
   private graves: Grave[] = [];
   private sinking: Sinking[] = [];
   private popups: Popup[] = [];
+  /** A big blast's brief push of the camera in, on top of the zoom: its time and size. */
+  private punch = { at: -1e9, k: 0 };
+  /** The zoom multiplied by the push in this frame. */
+  private punched = 1;
+  /** What the slugs are watching this frame: see watched. */
+  private focus: { x: number; y: number; id: number } | null = null;
+  /** What each slug wears, by its id. Dealt once for a seed: nothing an outfit is dealt from changes during a match. */
+  private dealt: { seed: number; outfits: Outfit[] } = { seed: NaN, outfits: [] };
   private fx!: SlugFx;
   private nextKey = 0;
 
   private state!: SlugsState;
+  /** World px across this match's field. */
+  private get W() {
+    return widthOf(this.state.terrain);
+  }
   private pointer: { x: number; y: number } | null = null;
   private unlisten: (() => void)[] = [];
   /** Shut down by the screen. Phaser runs create() only once its own textures have loaded, which can be after that. */
@@ -271,16 +304,21 @@ class SlugsScene extends Phaser.Scene {
     this.windShown = this.windNow();
     this.fx = new SlugFx({
       scene: this, theme: this.hooks.theme, world: (obj) => this.world(obj), reduced: this.reduced,
-      shake: (ms, intensity) => this.worldCam.shake(ms, intensity, true),
+      // Phaser shakes by the intensity times the zoom, in world px, so on screen by the square of the zoom: zoomed to 4x
+      // on the effects bench a bazooka threw the view about 130 CSS px and left every label behind. Divided back out,
+      // the shake on screen is what it is at one world px for each CSS px, whatever the zoom.
+      shake: (ms, intensity) => this.worldCam.shake(ms, intensity * (this.dpr / this.zoom) ** 2, true),
       leanOf: (slug) => this.slugs[slug]?.tilt ?? 0,
       res: () => this.wantedRes(),
       projAt: (id) => this.projDrawn(id),
     });
-    this.zips = new ZipLayer({
+    const layers: ZipHost = {
       scene: this, world: (obj) => this.world(obj), paintable: (prefix, w, h) => this.paintable(prefix, w, h),
       res: () => this.wantedRes(), reduced: this.reduced,
       drawnAt: (id) => (this.slugs[id] ? { x: this.slugs[id].drawX, y: this.slugs[id].drawY } : null),
-    });
+    };
+    this.zips = new ZipLayer(layers);
+    this.fixtures = new FixtureLayer(layers);
 
     this.fitView();
     this.listen();
@@ -340,9 +378,11 @@ class SlugsScene extends Phaser.Scene {
   private buildTerrain(state: SlugsState) {
     // The same match run again from the start keeps its burns; a new map starts clean.
     const before = this.land && state.seed === this.terrainSeed ? this.land.canvas : undefined;
-    // The lean tier paints a quarter of the px; a match already painted keeps its canvas.
-    const k = this.lean ? 1 : LAND_RES;
-    const canvas = paintTerrain(state.terrain, W, H, this.hooks.theme, state.seed, before, k);
+    // The lean tier paints a quarter of the px; a match already painted keeps its canvas. A large field at full
+    // density is wider than the biggest texture many phones take (4096 px), so there it gets the lean density too.
+    const most = this.renderer instanceof Phaser.Renderer.WebGL.WebGLRenderer ? this.renderer.getMaxTextureSize() : Infinity;
+    const k = this.lean || this.W * LAND_RES > most ? 1 : LAND_RES;
+    const canvas = paintTerrain(state.terrain, this.W, H, this.hooks.theme, state.seed, before, k);
     this.land?.destroy();
     this.terrainSeed = state.seed;
     this.land = new LandLayer(this, canvas, k, (img) => this.world(img), () => this.key('terrain'));
@@ -360,7 +400,7 @@ class SlugsScene extends Phaser.Scene {
 
   private minZoom() {
     const { width, height } = this.scale;
-    return Math.min(width / (W + SIDE * 2), height / (H + 40));
+    return Math.min(width / (this.W + SIDE * 2), height / (H + 40));
   }
 
   private fitView() {
@@ -385,8 +425,8 @@ class SlugsScene extends Phaser.Scene {
       const cover = this.hudCover();
       this.playZoom = Math.max(this.minZoom(), Math.min(4 * this.dpr, (height - cover.top - cover.bottom) / PLAY_SPAN, width / 640));
       this.overviewAt = 0;
-      this.setZoom(Math.min(width / (W + 40), (height - cover.top - cover.bottom) / (H + 40)));
-      this.cx = W / 2;
+      this.setZoom(Math.min(width / (this.W + 40), (height - cover.top - cover.bottom) / (H + 40)));
+      this.cx = this.W / 2;
       this.cy = H / 2 + (cover.bottom - cover.top) / 2 / this.zoom;
       this.manual = true;
       return;
@@ -419,7 +459,9 @@ class SlugsScene extends Phaser.Scene {
   }
 
   private toScreen(wx: number, wy: number) {
-    return { x: (wx - this.cx) * this.zoom + this.scale.width / 2, y: (wy - this.cy) * this.zoom + this.scale.height / 2 };
+    // With a blast's push in on top, so labels and numbers stay on what they name.
+    const z = this.zoom * this.punched;
+    return { x: (wx - this.cx) * z + this.scale.width / 2, y: (wy - this.cy) * z + this.scale.height / 2 };
   }
 
   /** Canvas px the HUD covers at the top and bottom. */
@@ -432,8 +474,8 @@ class SlugsScene extends Phaser.Scene {
     const vw = this.scale.width / this.zoom;
     const vh = this.scale.height / this.zoom;
     const left = -SIDE;
-    const right = W + SIDE;
-    this.cx = vw >= right - left ? W / 2 : Math.max(left + vw / 2, Math.min(right - vw / 2, this.cx));
+    const right = this.W + SIDE;
+    this.cx = vw >= right - left ? this.W / 2 : Math.max(left + vw / 2, Math.min(right - vw / 2, this.cx));
     const cover = this.hudCover();
     // Room to bring the lowest ground up out from behind the team bars, over more water, and the highest sky out from under the top bar.
     const top = -SKY - cover.top / this.zoom;
@@ -443,7 +485,7 @@ class SlugsScene extends Phaser.Scene {
 
   private activeTarget() {
     const slug = this.state.slugs[this.state.active];
-    return slug ? { x: px(slug.x), y: px(slug.y) } : { x: W / 2, y: H / 2 };
+    return slug ? { x: px(slug.x), y: px(slug.y) } : { x: this.W / 2, y: H / 2 };
   }
 
   /**
@@ -471,6 +513,9 @@ class SlugsScene extends Phaser.Scene {
     }
     const flying = s.slugs.find((slug) => slug.alive && slug.mode === 'air' && slug.blown);
     if (flying) return follow(px(flying.x), px(flying.y));
+    // The rules pop the slugs out of health one at a time: the camera goes to each before it pops, to see it swell.
+    const dying = s.phase === 'deaths' ? s.slugs.find((slug) => slug.alive && slug.hp <= 0) : undefined;
+    if (dying) return follow(px(dying.x), px(dying.y));
     const held = { x: this.boomAt.x, y: this.boomAt.y, fast: false };
     if (now - this.boomAt.t < 1200) return held;
     if (s.phase === 'over') {
@@ -559,7 +604,11 @@ class SlugsScene extends Phaser.Scene {
     }
     this.clampCamera();
     const cam = this.worldCam;
-    cam.setZoom(this.zoom);
+    // A big blast pushes the view in for a moment, in at once and eased back out over a quarter second.
+    const since = now - this.punch.at;
+    const punch = since < 0 || since > 260 ? 0 : this.punch.k * (since < 40 ? since / 40 : 1 - (since - 40) / 220);
+    this.punched = 1 + punch;
+    cam.setZoom(this.zoom * this.punched);
     cam.setScroll(this.cx - this.scale.width / 2, this.cy - this.scale.height / 2);
   }
 
@@ -708,6 +757,7 @@ class SlugsScene extends Phaser.Scene {
     this.drawSlugs(time, delta);
     // After the slugs, so a rider's pulley is drawn where its picture glided to this frame.
     this.zips.draw(s, time, delta);
+    this.fixtures.draw(s, time, delta);
     this.drawGraves(time, delta);
     this.drawObjects(time);
     this.drawProjectiles(time);
@@ -750,8 +800,8 @@ class SlugsScene extends Phaser.Scene {
   private startReplay(r: Replay) {
     const live = this.land;
     live.setVisible(false);
-    const canvas = rewindTerrain(live.canvas, r.state.terrain, W, H, this.hooks.theme, r.state.seed);
-    const land = new LandLayer(this, canvas, canvas.width / W, (img) => this.world(img), () => this.key('terrain'));
+    const canvas = rewindTerrain(live.canvas, r.state.terrain, this.W, H, this.hooks.theme, r.state.seed);
+    const land = new LandLayer(this, canvas, canvas.width / this.W, (img) => this.world(img), () => this.key('terrain'));
     const coarse = matchMedia('(pointer: coarse)').matches;
     const marker = this.ui(this.add.text(0, 0, coarse ? 'Replay. Tap to skip' : 'Replay. Any key skips', {
       fontFamily: 'system-ui, -apple-system, sans-serif', fontSize: `${Math.round(13 * this.dpr)}px`,
@@ -839,7 +889,7 @@ class SlugsScene extends Phaser.Scene {
     const size = (t: Phaser.GameObjects.Text, font: number, stroke: number) => t.setFontSize(Math.round(font * dpr)).setStroke('#111', Math.round(stroke * dpr));
     for (const view of this.slugs) this.sizeLabel(view.label);
     for (const view of this.projs) size(view.fuse, 11, 2.5);
-    for (const p of this.popups) size(p.text, 15, 3);
+    for (const p of this.popups) this.sizePopup(p);
   }
 
   private sizeLabel(label: Phaser.GameObjects.Text) {
@@ -852,16 +902,18 @@ class SlugsScene extends Phaser.Scene {
       let ground: number[] = [];
       switch (e.k) {
         case 'boom': {
-          ground = dugColours(this.land.canvas, W, H, this.hooks.theme, this.state.seed, e.x, e.y, e.r, 24);
+          ground = dugColours(this.land.canvas, this.W, H, this.hooks.theme, this.state.seed, e.x, e.y, e.r, 24);
           const pad = 6;
-          const box = repaintArea(this.land.canvas, this.state.terrain, W, H, this.hooks.theme, this.state.seed,
+          const box = repaintArea(this.land.canvas, this.state.terrain, this.W, H, this.hooks.theme, this.state.seed,
             e.x - e.r - pad, e.y - e.r - pad, e.x + e.r + pad, e.y + e.r + pad);
           if (box) this.land.painted(box);
           this.boomAt = { ...this.boomAt, x: e.x, y: e.y, t: now };
+          // Only blasts big enough to shake the camera push it in, the jar's the most.
+          if (e.r >= 25 && !this.reduced) this.punch = { at: now, k: Math.min(0.05, e.r / 2000) };
           break;
         }
         case 'land': {
-          const box = repaintArea(this.land.canvas, this.state.terrain, W, H, this.hooks.theme, this.state.seed, e.x0, e.y0, e.x1 + 1, e.y1 + 1);
+          const box = repaintArea(this.land.canvas, this.state.terrain, this.W, H, this.hooks.theme, this.state.seed, e.x0, e.y0, e.x1 + 1, e.y1 + 1);
           if (box) this.land.painted(box);
           break;
         }
@@ -878,9 +930,13 @@ class SlugsScene extends Phaser.Scene {
           break;
         case 'hurt': {
           const view = this.slugs[e.id];
-          if (view) view.hurtAt = now;
+          if (view) {
+            view.hurtAt = now;
+            view.hurtDmg = e.dmg;
+          }
           const slug = this.state.slugs[e.id];
-          this.popup(`${e.dmg}`, px(slug.x), px(slug.y) - 22, TEAM_COLORS[this.state.teams[slug.team].color], now);
+          // Over the head whatever the slug's size, not across a big one's face.
+          this.popup(e.id, e.dmg, px(slug.x), px(slug.y) - 22 * buildScale(slug.build), TEAM_COLORS[this.state.teams[slug.team].color], now);
           break;
         }
         case 'drown':
@@ -889,32 +945,63 @@ class SlugsScene extends Phaser.Scene {
         case 'die':
           this.grave(this.state.slugs[e.id]);
           break;
+        case 'spring':
+          this.sprungAt.set(e.id, now);
+          break;
         default:
           break;
       }
+      for (const r of reactions(e, this.state)) {
+        const view = this.slugs[r.id];
+        if (!view) continue;
+        // A cheer already going on is not restarted by the next bomblet's hit, or the hops would never land.
+        if (view.mood !== r.mood || now > view.moodUntil) view.moodAt = now;
+        view.mood = r.mood;
+        view.moodUntil = now + MOOD_MS[r.mood];
+      }
       this.fx.event(e, this.state, now, ground);
       this.zips.event(e);
+      this.fixtures.event(e, this.state, now);
     }
     this.land.upload();
   }
 
-  private popup(text: string, x: number, y: number, colour: string, now: number) {
-    const t = this.ui(this.add.text(0, 0, text, {
-      fontFamily: 'system-ui, -apple-system, sans-serif', fontSize: `${Math.round(15 * this.dpr)}px`, fontStyle: 'bold',
-      color: colour, stroke: '#111', strokeThickness: Math.round(3 * this.dpr),
+  private popup(id: number, dmg: number, x: number, y: number, colour: string, now: number) {
+    // A minigun's rounds or a cluster's bits hit the same slug many times in a second: one number counts them up,
+    // sized and popped again for the total, rather than a stack of small ones printed over each other.
+    const last = this.popups.find((p) => p.id === id && now - p.born < 400);
+    if (last) {
+      last.dmg += dmg;
+      last.born = now;
+      last.text.setText(`${last.dmg}`);
+      this.sizePopup(last);
+      return;
+    }
+    const t = this.ui(this.add.text(0, 0, `${dmg}`, {
+      fontFamily: 'system-ui, -apple-system, sans-serif', fontStyle: 'bold', color: colour,
     }).setOrigin(0.5, 1).setDepth(20));
-    this.popups.push({ text: t, x, y, born: now });
+    const p = { text: t, x, y, born: now, id, dmg };
+    this.sizePopup(p);
+    this.popups.push(p);
+  }
+
+  private sizePopup(p: Popup) {
+    const size = popupSize(p.dmg);
+    p.text.setFontSize(Math.round(size * this.dpr)).setStroke('#111', Math.round((size / 5) * this.dpr));
   }
 
   private drawPopups(now: number) {
     this.popups = this.popups.filter((p) => {
-      const age = (now - p.born) / 1400;
+      const ms = now - p.born;
+      const age = ms / 1400;
       if (age >= 1) {
         p.text.destroy();
         return false;
       }
       const at = this.toScreen(p.x, p.y);
-      p.text.setPosition(at.x, at.y - age * 34 * this.dpr);
+      // It lands big with the hit and settles to its size, then rises off the slug; with reduced motion it stays put.
+      p.text.setPosition(at.x, at.y - (this.reduced ? 0 : age * 34 * this.dpr));
+      p.text.setScale(this.reduced ? 1 : popupScale(ms));
       p.text.setAlpha(age < 0.7 ? 1 : 1 - (age - 0.7) / 0.3);
       return true;
     });
@@ -957,7 +1044,7 @@ class SlugsScene extends Phaser.Scene {
   private drawSky() {
     const n = this.bgLayers.length;
     // Far layers barely move, near ones more: the sense of depth comes from how the camera has moved across the map.
-    const along = (this.cx - W / 2) / W;
+    const along = (this.cx - this.W / 2) / this.W;
     const up = (this.cy - H / 2) / H;
     this.bgLayers.forEach((layer, i) => {
       const depth = n === 1 ? 0 : i / (n - 1);
@@ -985,11 +1072,43 @@ class SlugsScene extends Phaser.Scene {
 
   // --- Slugs ---
 
+  /**
+   * What the slugs watch: whatever the camera is following (something flying, a slug thrown about, a blast while
+   * its smoke clears), and otherwise whoever's turn it is.
+   */
+  private watched(now: number): { x: number; y: number; id: number } | null {
+    const s = this.state;
+    if (s.phase === 'place' || s.phase === 'over') return null;
+    if (s.projs.length) {
+      let x = 0;
+      let y = 0;
+      for (const p of s.projs) {
+        const at = this.projDrawn(p.id);
+        x += at ? at.x : px(p.x);
+        y += at ? at.y : px(p.y);
+      }
+      return { x: x / s.projs.length, y: y / s.projs.length, id: -1 };
+    }
+    const flying = s.slugs.find((slug) => slug.alive && slug.mode === 'air' && slug.blown);
+    if (flying) return { x: this.slugs[flying.id]?.drawX ?? px(flying.x), y: this.slugs[flying.id]?.drawY ?? px(flying.y), id: flying.id };
+    const dying = s.phase === 'deaths' ? s.slugs.find((slug) => slug.alive && slug.hp <= 0) : undefined;
+    if (dying) return { x: px(dying.x), y: px(dying.y), id: dying.id };
+    if (now - this.boomAt.t < 1200) return { x: this.boomAt.x, y: this.boomAt.y, id: -1 };
+    const active = this.slugs[s.active];
+    return active && s.slugs[s.active]?.alive ? { x: active.drawX, y: active.drawY, id: s.active } : null;
+  }
+
+  private outfit(slug: Slug): Outfit {
+    const s = this.state;
+    if (this.dealt.seed !== s.seed) this.dealt = { seed: s.seed, outfits: [] };
+    return this.dealt.outfits[slug.id] ??= outfitOf(s.seed, slug.id, s.teams[slug.team].color, s.opts.outfits, this.hooks.theme);
+  }
+
   private poseOf(slug: Slug, now: number, view: SlugView): SlugPose {
     const s = this.state;
     let anim: SlugPose['anim'] = 'idle';
     if (s.phase === 'over' && s.winner === slug.team) anim = 'win';
-    else if (slug.mode === 'rope' || slug.mode === 'zip' || slug.mode === 'jet' || slug.mode === 'chute') anim = 'jump';
+    else if (slug.mode === 'rope' || slug.mode === 'zip' || slug.mode === 'climb' || slug.mode === 'jet' || slug.mode === 'chute') anim = 'jump';
     else if (slug.mode === 'air') anim = slug.blown ? 'hurt' : slug.vy < 0 ? 'jump' : 'fall';
     else if (slug.mode === 'slide' || now - view.hurtAt < 700) anim = 'hurt';
     // Out of health and waiting for its turn to pop, after the tally has counted it down.
@@ -999,10 +1118,16 @@ class SlugsScene extends Phaser.Scene {
     // Whoever's turn it is holds the weapon chosen, aimed or not; the rest have nothing in hand.
     const holds = slug.id === s.active && s.phase === 'turn' && (anim === 'aim' || anim === 'idle');
     const team = s.teams[slug.team].color;
+    // Danger close by outweighs any passing reaction; a reaction lasts its time.
+    const mood: SlugMood | undefined = anim === 'dead' ? undefined
+      : danger(s, slug) > 0 ? 'worried' : view.mood && now < view.moodUntil ? view.mood : undefined;
+    // The slug whose turn it is keeps its eyes on its own aim while it has one.
+    const focus = this.focus;
+    const look = focus && focus.id !== slug.id && !holds ? gaze(view.drawX, view.drawY - 9 * buildScale(slug.build), focus.x, focus.y) ?? undefined : undefined;
     return {
       facing: view.facing, aim: slug.aim, t: now, anim, crawl: slug.walk,
       weapon: holds ? s.weapon : undefined,
-      band: TEAM_COLORS[team], hat: TEAM_HATS[team % TEAM_HATS.length], salted: slug.salted,
+      band: TEAM_COLORS[team], ...this.outfit(slug), salted: slug.salted, look, mood,
     };
   }
 
@@ -1064,6 +1189,10 @@ class SlugsScene extends Phaser.Scene {
     }
     this.slugFrameAt = now;
     const glide = Math.min(1, (now - this.tickSeenAt) / TICK_MS);
+    this.focus = this.watched(now);
+    // Half the view in world px, with a slug's width to spare.
+    const viewHalfW = this.scale.width / this.zoom / 2 + 30;
+    const viewHalfH = this.scale.height / this.zoom / 2 + 40;
     s.slugs.forEach((slug, i) => {
       let view = this.slugs[i];
       if (!view) {
@@ -1090,6 +1219,10 @@ class SlugsScene extends Phaser.Scene {
           mode: slug.mode,
           vy: 0,
           kickAt: -1e9,
+          hurtDmg: 0,
+          mood: null,
+          moodAt: -1e9,
+          moodUntil: -1e9,
         };
         this.slugs[i] = view;
       }
@@ -1122,10 +1255,11 @@ class SlugsScene extends Phaser.Scene {
       // Capped short of the rules' steepest walkable ground: leaned further, a slug reads as falling over.
       const lean = footed ? Math.max(-LEAN_MOST, Math.min(LEAN_MOST, groundTilt(s.terrain, x, y + SLUG_HALF_H))) : 0;
       // A landing squashes the body into the ground, harder the faster the fall; a jump stretches it up.
-      const aloft = slug.mode === 'air' || slug.mode === 'jet' || slug.mode === 'chute' || slug.mode === 'rope' || slug.mode === 'zip';
+      const aloft = slug.mode === 'air' || slug.mode === 'jet' || slug.mode === 'chute' || slug.mode === 'rope' || slug.mode === 'zip' || slug.mode === 'climb';
       if (footed && view.mode !== slug.mode && (view.mode === 'air' || view.mode === 'chute' || view.mode === 'jet')) {
         view.squash = Math.min(0.3, 0.1 + (view.vy / ONE) * 0.03);
         view.squashAt = now;
+        if (view.vy / ONE >= THUD_SPEED) this.fx.thud(x, y + SLUG_HALF_H * buildScale(slug.build), view.vy / ONE, buildScale(slug.build));
       } else if (aloft && view.mode === 'stand' && slug.vy < 0) {
         view.squash = -0.12;
         view.squashAt = now;
@@ -1146,24 +1280,40 @@ class SlugsScene extends Phaser.Scene {
       if (pose.weapon) pose.aim = pic.aim;
       // The active slug and anything moving animate every frame; the rest at a gentler rate, which saves uploading
       // dozens of small textures each frame for a change no one can see.
+      // A reaction (a whole team cheering at once, on a big match) animates at 30 a second, and only on screen: off it
+      // or on the lean tier the gentler rate keeps it at no extra cost.
       const lively = slug.id === s.active || pose.anim !== 'idle';
-      const beat = Math.floor(now / (lively ? 16 : 90));
+      const inView = Math.abs(view.drawX - this.cx) < viewHalfW && Math.abs(view.drawY - this.cy) < viewHalfH;
+      const every = lively ? 16 : pose.mood !== undefined && !this.lean && inView ? 33 : 90;
+      const beat = Math.floor(now / every);
       const gear: Gear = slug.mode === 'chute' ? 'chute' : slug.mode === 'jet' ? 'jet' : 'none';
       const thrust = gear === 'jet' ? slug.thrust ?? 0 : 0;
-      const sig = `${pose.anim}|${pose.facing}|${pose.aim}|${pose.crawl}|${pose.weapon}|${pose.salted}|${gear}|${thrust}|${beat}`;
+      const sig = `${pose.anim}|${pose.facing}|${pose.aim}|${pose.crawl}|${pose.weapon}|${pose.salted}|${gear}|${thrust}|${pose.mood}|${pose.look?.x},${pose.look?.y}|${pose.hat}|${pose.wear}|${beat}`;
       if (sig !== view.drawn) {
         view.drawn = sig;
         // Each slug runs its own clock for breathing and blinking, so a row of them never blinks in step.
-        this.paintSlug(view.tex, { ...pose, t: beat * (lively ? 16 : 90) + slug.id * 1291 }, res, size, false, gear, thrust);
+        this.paintSlug(view.tex, { ...pose, t: beat * every + slug.id * 1291 }, res, size, false, gear, thrust);
       }
-      const sq = view.squash * Math.max(0, 1 - (now - view.squashAt) / SQUASH_MS);
+      // Body motion nobody asked for (the wobble of a hit, a cheer's hops, the swelling before a pop) is left out under
+      // reduced motion; the faces still change.
+      const still = this.reduced;
+      const wob = still ? { rot: 0, squash: 0 } : jelly(now - view.hurtAt, view.hurtDmg);
+      const lift = still || pose.mood !== 'glad' ? 0 : hop(now - view.moodAt) * size;
+      // The next slug to pop swells up and shakes harder and harder until the rules pop it.
+      const swell = still ? 0 : popSwell(s, slug);
+      const shiver = swell * swell * (Math.random() - 0.5) * 1.6 * size;
+      const sq = view.squash * Math.max(0, 1 - (now - view.squashAt) / SQUASH_MS) + wob.squash;
       const narrow = turning < 1 ? Math.max(0.2, Math.abs(1 - 2 * turning)) : 1;
       // Firing shoves the slug back a px or so, eased out over a few frames.
       const kick = Math.max(0, 1 - (now - view.kickAt) / 140);
+      const grow = 1 + swell * 0.3;
       view.img.setVisible(true)
-        .setPosition(pic.x - slug.facing * 1.5 * kick * Math.cos(view.tilt), pic.y - slug.facing * 1.5 * kick * Math.sin(view.tilt))
-        .setRotation(view.tilt)
-        .setDisplaySize(CELL * (1 + sq * 0.6) * narrow, TALL * (1 - sq));
+        .setPosition(
+          pic.x - slug.facing * 1.5 * kick * Math.cos(view.tilt) + shiver + lift * Math.sin(view.tilt),
+          pic.y - slug.facing * 1.5 * kick * Math.sin(view.tilt) - lift * Math.cos(view.tilt),
+        )
+        .setRotation(view.tilt + wob.rot)
+        .setDisplaySize(CELL * (1 + sq * 0.6) * narrow * grow, TALL * (1 - sq) * grow);
       // On a jetpack the health line gives way to the fuel left, counted down from 30 as Worms does.
       const second = slug.mode === 'jet' && slug.id === s.active ? `Fuel ${Math.ceil(s.jetFuel / 50)}` : `${Math.max(0, slug.shown)}${slug.salted ? ', salted' : ''}`;
       const text = `${slug.name}${small ? ' ' : '\n'}${second}`;
@@ -1210,8 +1360,10 @@ class SlugsScene extends Phaser.Scene {
     const res = this.wantedRes();
     const tex = this.newSlugTexture(res);
     this.paintSlug(tex, { facing: 1, aim: 0, t: 0, anim: 'dead', crawl: 0 }, res, 1, true);
-    const img = this.slugImage(px(slug.x), px(slug.y), tex, 20);
-    this.graves.push({ x: px(slug.x), y: px(slug.y), vy: 0, img, tex });
+    // Dropped in from above the pop, so the stone lands with a thud where the slug was rather than appearing there.
+    const y = px(slug.y) - (this.reduced ? 0 : 40);
+    const img = this.slugImage(px(slug.x), y, tex, 20);
+    this.graves.push({ x: px(slug.x), y, vy: 0, img, tex, thudAt: -1e9 });
   }
 
   /** Gravestones are picture only, so the rules never move them: they drop here when the ground under them is blown away. */
@@ -1219,8 +1371,13 @@ class SlugsScene extends Phaser.Scene {
     const t = this.state.terrain;
     this.graves = this.graves.filter((g) => {
       const resting = solidAt(t, Math.round(g.x), Math.round(g.y) + 8);
-      if (resting) g.vy = 0;
-      else {
+      if (resting) {
+        if (g.vy >= THUD_SPEED) {
+          g.thudAt = now;
+          this.fx.thud(g.x, g.y + 8, g.vy);
+        }
+        g.vy = 0;
+      } else {
         g.vy = Math.min(9, g.vy + 0.24 * (dt / 20));
         for (let k = 0; k < Math.ceil(g.vy * (dt / 20)) && !solidAt(t, Math.round(g.x), Math.round(g.y) + 8); k++) g.y += 1;
       }
@@ -1229,17 +1386,32 @@ class SlugsScene extends Phaser.Scene {
         this.textures.remove(g.tex);
         return false;
       }
-      g.img.setPosition(g.x, g.y);
+      // Squashed into the ground as it lands, about its base.
+      const q = Math.max(0, 1 - (now - g.thudAt) / 160);
+      g.img.setPosition(g.x, g.y + 2 * q).setDisplaySize(CELL * (1 + 0.3 * q), TALL * (1 - 0.25 * q));
       return true;
     });
     this.sinking = this.sinking.filter((d) => {
-      const age = (now - d.born) / 1600;
+      const ms = now - d.born;
+      const age = ms / 1600;
       if (age >= 1) {
         d.img.destroy();
         this.textures.remove(d.tex);
         return false;
       }
-      d.img.setPosition(d.x, d.y + age * 36).setAlpha(1 - age * 0.8);
+      if (this.reduced) {
+        d.img.setPosition(d.x, d.y + age * 36).setAlpha(1 - age * 0.8);
+        return true;
+      }
+      // A gulp of air: it bobs up once, then goes under faster and faster, struggling as it goes.
+      const beat = Math.floor(now / 40);
+      if (beat !== d.beat) {
+        d.beat = beat;
+        this.paintSlug(d.tex, { ...d.pose, t: now }, d.tex.width / CELL, d.scale);
+      }
+      const bob = ms < 300 ? -4 * Math.sin((Math.PI * ms) / 300) : 0;
+      const under = ms < 300 ? 0 : ((ms - 300) / 1300) ** 1.6 * 44;
+      d.img.setPosition(d.x + Math.sin(ms / 90) * 1.2 * Math.min(1, ms / 300), d.y + bob + under).setAlpha(1 - Math.max(0, age - 0.4) * 1.4);
       return true;
     });
   }
@@ -1249,11 +1421,11 @@ class SlugsScene extends Phaser.Scene {
     const tex = this.newSlugTexture(res);
     const team = this.state.teams[slug.team].color;
     const pose: SlugPose = {
-      facing: slug.facing, aim: 0, t: now, anim: 'drown', crawl: 0, band: TEAM_COLORS[team], hat: TEAM_HATS[team % TEAM_HATS.length],
+      facing: slug.facing, aim: 0, t: now, anim: 'drown', crawl: 0, band: TEAM_COLORS[team], ...this.outfit(slug),
     };
     this.paintSlug(tex, pose, res, buildScale(slug.build));
     const img = this.slugImage(px(slug.x), px(slug.y), tex, 30);
-    this.sinking.push({ x: px(slug.x), y: px(slug.y), born: now, img, tex, pose });
+    this.sinking.push({ x: px(slug.x), y: px(slug.y), born: now, img, tex, pose, scale: buildScale(slug.build), beat: -1 });
   }
 
   // --- What flies ---
@@ -1279,7 +1451,10 @@ class SlugsScene extends Phaser.Scene {
       const lit = o.kind === 'mine' && mineLit(o, now);
       // The sway is drawn in steps; a smooth one would repaint every frame for the few seconds a crate falls.
       const sway = o.chute ? Math.floor(now / 80) * 80 : 0;
-      const sig = `${o.kind}|${o.gift}|${sway}|${lit}|${res}`;
+      // A pad's board kicks up in 60 ms and eases back by 300, drawn in fifths. Still under reduced motion.
+      const sprung = o.kind === 'spring' && !this.reduced ? now - (this.sprungAt.get(o.id) ?? -1e9) : 1e9;
+      const pop = sprung < 60 ? Math.ceil(sprung / 12) / 5 : sprung < 300 ? Math.ceil((300 - sprung) / 48) / 5 : 0;
+      const sig = `${o.kind}|${o.gift}|${sway}|${lit}|${pop}|${res}`;
       if (sig !== view.drawn) {
         view.drawn = sig;
         // An image keeps the size its texture had when it was made, and places its origin by that size: resized, the
@@ -1290,6 +1465,7 @@ class SlugsScene extends Phaser.Scene {
         ctx.clearRect(0, 0, view.tex.width, view.tex.height);
         ctx.setTransform(res, 0, 0, res, 20 * res, 28 * res);
         if (o.kind === 'crate' && o.gift) drawCrate(ctx, crateKind(o.gift), o.chute, sway);
+        else if (o.kind === 'spring') drawSpring(ctx, pop);
         else {
           // The art's drum is half the size of the barrel the rules collide with
           // (12 x 16, centred on o.y); scaled up, its base meets the ground.
@@ -1448,7 +1624,7 @@ class SlugsScene extends Phaser.Scene {
         g.fillTriangle(x + dx * 8, y + dy * 8, x + dx * len + nx * wide, y + dy * len + ny * wide, x + dx * len - nx * wide, y + dy * len - ny * wide);
       }
       if (s.boost & BOOST.laser && spec.category === 'firearm' && !s.charging) {
-        const end = shotEnd(s, slug, slug.aim, shotRange(s.weapon));
+        const end = shotEnd(s, slug, slug.aim, shotRange(s, s.weapon));
         g.lineStyle(2, 0x111111, 0.45);
         g.lineBetween(end.x0, end.y0, end.x1, end.y1);
         g.lineStyle(1, LASER, 0.9);
@@ -1466,6 +1642,7 @@ class SlugsScene extends Phaser.Scene {
       else {
         this.crosshair(g, w.x, w.y, colour);
         if (s.weapon === 'hail') this.hailSpan(g, w.x, w.y, colour);
+        if (s.weapon === 'geyser') this.geyserSpan(g, Math.round(w.x), Math.round(w.y), colour);
       }
     }
   }
@@ -1526,6 +1703,19 @@ class SlugsScene extends Phaser.Scene {
     for (const [width, c] of [[3, 0x111111], [1.4, colour]] as const) {
       g.lineStyle(width, c, 1);
       for (const at of [x - half, x + half]) g.lineBetween(at, y - 6, at, y + 6);
+    }
+  }
+
+  /** Where a geyser would come up, as the rules find it under the point, and how wide its column is. */
+  private geyserSpan(g: Phaser.GameObjects.Graphics, x: number, y: number, colour: number) {
+    const s = this.state;
+    let top = Math.max(0, Math.min(s.water, y));
+    if (solidAt(s.terrain, x, top)) while (top > 0 && solidAt(s.terrain, x, top)) top--;
+    else while (top < s.water && !solidAt(s.terrain, x, top + 1)) top++;
+    for (const [width, c] of [[3, 0x111111], [1.4, colour]] as const) {
+      g.lineStyle(width, c, 1);
+      g.lineBetween(x - GEYSER_HALF, top, x + GEYSER_HALF, top);
+      for (const at of [x - GEYSER_HALF, x + GEYSER_HALF]) g.lineBetween(at, top, at, top - 10);
     }
   }
 

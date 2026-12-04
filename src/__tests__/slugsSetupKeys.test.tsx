@@ -104,3 +104,31 @@ describe('the weapons setup starts on', () => {
     expect(await opened({ options: { weapons: 'classic', sizes: 'same' } })).toMatchObject({ weapons: 'classic', sizes: 'same' });
   });
 });
+
+describe('the team name boxes', () => {
+  const box = (n: number) => host.querySelector<HTMLInputElement>(`input[aria-label="Team ${n} name"]`)!;
+  /** Open the setup on saved team names, against the computer. */
+  const openedOn = async (names: string[]) => {
+    await vi.dynamicImportSettled();
+    act(() => root.unmount());
+    localStorage.setItem('slugs-setup', JSON.stringify({ mode: 'cpu', names }));
+    root = createRoot(host);
+    act(() => root.render(createElement(SlugsGame, { onClose, isSearchOpen: false })));
+  };
+
+  afterEach(() => localStorage.removeItem('slugs-setup'));
+
+  it('show a computer still called by its colour under a dealt name, and the player under their own', async () => {
+    const { TEAM_NAME_IDEAS } = await import('../components/slugs/teamNames');
+    await openedOn(['Red', 'Blue', 'Green']);
+    expect(box(1).value).toBe('Red');
+    expect(TEAM_NAME_IDEAS).toContain(box(2).value);
+    expect(TEAM_NAME_IDEAS).toContain(box(3).value);
+    expect(box(2).value).not.toBe(box(3).value);
+  });
+
+  it('keep a name typed for a computer', async () => {
+    await openedOn(['Red', 'Clankers']);
+    expect(box(2).value).toBe('Clankers');
+  });
+});

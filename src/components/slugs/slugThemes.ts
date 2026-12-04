@@ -12,10 +12,22 @@ export type ThemeId =
   | 'industrial'
   | 'floating'
   | 'coast'
-  | 'fantasy';
+  | 'fantasy'
+  | 'sweets'
+  | 'moon'
+  | 'jungle'
+  | 'dunes'
+  | 'autumn'
+  | 'scrapyard'
+  | 'seabed'
+  | 'graveyard'
+  | 'toybox'
+  | 'kitchen'
+  | 'rooftops'
+  | 'clockwork';
 
 /** Things buried in the soil. Each theme picks a few with its own colours. */
-export type DetailKind = 'stone' | 'crystal' | 'bone' | 'root' | 'pipe' | 'shell' | 'ember' | 'gear';
+export type DetailKind = 'stone' | 'crystal' | 'bone' | 'root' | 'pipe' | 'shell' | 'ember' | 'gear' | 'sweet' | 'block' | 'acorn' | 'tyre' | 'skull';
 
 export interface DetailSpec {
   kind: DetailKind;
@@ -26,10 +38,36 @@ export interface DetailSpec {
 }
 
 /** The skyline behind the battlefield, drawn by paintBackground in slugBackdrop.ts. */
-export type Horizon = 'islands' | 'hills' | 'mesas' | 'peaks' | 'volcano' | 'cave' | 'city' | 'floaters' | 'cliffs' | 'spires';
+export type Horizon =
+  | 'islands'
+  | 'hills'
+  | 'mesas'
+  | 'peaks'
+  | 'volcano'
+  | 'cave'
+  | 'city'
+  | 'floaters'
+  | 'cliffs'
+  | 'spires'
+  | 'sweets'
+  | 'moon'
+  | 'temples'
+  | 'dunes'
+  | 'woods'
+  | 'scrap'
+  | 'seabed'
+  | 'graves'
+  | 'toys'
+  | 'kitchen'
+  | 'roofs'
+  | 'gears';
 
-/** How the soil body is textured: soft blotches, sediment bands, packed rocks, or poured concrete. */
-export type SoilPattern = 'blotch' | 'strata' | 'cobble' | 'plates';
+/**
+ * How the soil body is textured: soft blotches, sediment bands, packed rocks, poured concrete, sponge
+ * layered with filling, dust pocked with craters, cross-bedded sandstone, packed scrap, cheese with
+ * its eyes, overlapping roof slates, riveted iron plate, or stacked toy blocks.
+ */
+export type SoilPattern = 'blotch' | 'strata' | 'cobble' | 'plates' | 'cake' | 'pocked' | 'bedded' | 'junk' | 'cheese' | 'slates' | 'rivets' | 'blocks';
 
 export interface Theme {
   name: string;
@@ -56,6 +94,10 @@ export interface Theme {
   crustDark: string;
   /** Crust thickness in px on a flat top. */
   crustDepth: number;
+  /** Small bits strewn through the crust (sprinkles on icing, fallen leaves); empty for none. */
+  flecks: readonly string[];
+  /** Longest run of the crust down the face below it, as icing drips, px; 0 for a level hem. */
+  drips: number;
   /** Longest blade of grass above the edge, px; 0 for a smooth top. */
   blades: number;
   /** Colour of things hanging under overhangs (icicles, roots, drips); null for none. */
@@ -90,6 +132,8 @@ export const THEMES: Record<ThemeId, Theme> = {
     crustLight: '#8fd24e',
     crustDark: '#2c7428',
     crustDepth: 6,
+    flecks: [],
+    drips: 0,
     blades: 3,
     hang: '#5d3b20',
     hangLength: 5,
@@ -121,6 +165,8 @@ export const THEMES: Record<ThemeId, Theme> = {
     crustLight: '#97cf58',
     crustDark: '#367a28',
     crustDepth: 7,
+    flecks: [],
+    drips: 0,
     blades: 3,
     hang: '#4a2e18',
     hangLength: 6,
@@ -152,6 +198,8 @@ export const THEMES: Record<ThemeId, Theme> = {
     crustLight: '#f6d8a2',
     crustDark: '#bf874f',
     crustDepth: 4,
+    flecks: [],
+    drips: 0,
     blades: 0,
     hang: null,
     hangLength: 0,
@@ -183,6 +231,8 @@ export const THEMES: Record<ThemeId, Theme> = {
     crustLight: '#ffffff',
     crustDark: '#c3d4e3',
     crustDepth: 8,
+    flecks: [],
+    drips: 0,
     blades: 0,
     hang: '#cfe7f4',
     hangLength: 7,
@@ -213,6 +263,8 @@ export const THEMES: Record<ThemeId, Theme> = {
     crustLight: '#a99d95',
     crustDark: '#625853',
     crustDepth: 3,
+    flecks: [],
+    drips: 0,
     blades: 0,
     hang: null,
     hangLength: 0,
@@ -244,6 +296,8 @@ export const THEMES: Record<ThemeId, Theme> = {
     crustLight: '#86a150',
     crustDark: '#3e5428',
     crustDepth: 3,
+    flecks: [],
+    drips: 0,
     blades: 1,
     hang: '#6a5b4f',
     hangLength: 8,
@@ -275,6 +329,8 @@ export const THEMES: Record<ThemeId, Theme> = {
     crustLight: '#9ca2a7',
     crustDark: '#53585d',
     crustDepth: 4,
+    flecks: [],
+    drips: 0,
     blades: 0,
     hang: null,
     hangLength: 0,
@@ -306,6 +362,8 @@ export const THEMES: Record<ThemeId, Theme> = {
     crustLight: '#9fdd6c',
     crustDark: '#348632',
     crustDepth: 6,
+    flecks: [],
+    drips: 0,
     blades: 3,
     hang: '#5a3820',
     hangLength: 9,
@@ -337,6 +395,8 @@ export const THEMES: Record<ThemeId, Theme> = {
     crustLight: '#a7cb77',
     crustDark: '#547838',
     crustDepth: 5,
+    flecks: [],
+    drips: 0,
     blades: 2,
     hang: null,
     hangLength: 0,
@@ -367,6 +427,8 @@ export const THEMES: Record<ThemeId, Theme> = {
     crustLight: '#f4cb6e',
     crustDark: '#ad6e26',
     crustDepth: 5,
+    flecks: [],
+    drips: 0,
     blades: 2,
     hang: '#ad6e26',
     hangLength: 5,
@@ -378,6 +440,407 @@ export const THEMES: Record<ThemeId, Theme> = {
       { kind: 'stone', weight: 2, colors: ['#7f97a0', '#3a4c54', '#a6bcc4'] },
     ],
     detailChance: 28,
+  },
+  sweets: {
+    name: 'Sweet shop',
+    skyTop: '#74b9dc',
+    skyBottom: '#fbe2cf',
+    haze: '#fcecdf',
+    cloud: '#ffffff',
+    cloudShade: '#f2d6dc',
+    horizon: 'sweets',
+    hills: ['#e7b0bd', '#93cfb4', '#c98d58'],
+    // A chocolate river, darker than any cake, so the land never melts into it.
+    water: '#7b4a2f',
+    waterDeep: '#4a2818',
+    soil: ['#c98a48', '#daa35a', '#ebbf78'],
+    pattern: 'cake',
+    speck: '#a86a34',
+    outline: '#4e2716',
+    crust: '#ef8aa6',
+    crustLight: '#fbc8d5',
+    crustDark: '#c65f7e',
+    crustDepth: 9,
+    flecks: ['#ffffff', '#86d2b2', '#ffd45e', '#6a3a22'],
+    drips: 9,
+    blades: 0,
+    hang: '#c8822e',
+    hangLength: 8,
+    accent: '#c43a4c',
+    scorch: '#331a0e',
+    details: [
+      { kind: 'sweet', weight: 2, colors: ['#7fcfae', '#2f7a5e', '#d8f4e8'] },
+      { kind: 'sweet', weight: 2, colors: ['#ffcf4a', '#a8741a', '#fff2c0'] },
+      { kind: 'stone', weight: 3, colors: ['#6a3a22', '#3a1c0e', '#8e5634'] },
+      { kind: 'crystal', weight: 2, colors: ['#f6c4d2', '#b06078', '#fff0f4'] },
+    ],
+    detailChance: 30,
+  },
+  moon: {
+    name: 'Moon',
+    skyTop: '#06070a',
+    skyBottom: '#17181d',
+    haze: '#2a2c33',
+    cloud: null,
+    cloudShade: '#000000',
+    horizon: 'moon',
+    hills: ['#4f5056', '#5b5b60', '#6a6966'],
+    water: '#46525c',
+    waterDeep: '#1f262d',
+    soil: ['#646360', '#797773', '#908d87'],
+    pattern: 'pocked',
+    speck: '#4a4945',
+    outline: '#18181a',
+    crust: '#bdb9b0',
+    crustLight: '#e0dcd3',
+    crustDark: '#929087',
+    crustDepth: 3,
+    flecks: [],
+    drips: 0,
+    blades: 0,
+    hang: null,
+    hangLength: 0,
+    accent: '#3c3b38',
+    scorch: '#121214',
+    details: [
+      { kind: 'stone', weight: 4, colors: ['#4c4b4a', '#232324', '#6e6c6a'] },
+      { kind: 'crystal', weight: 1, colors: ['#cfd8d6', '#6c7a78', '#f4faf8'] },
+    ],
+    detailChance: 20,
+  },
+  jungle: {
+    name: 'Jungle ruins',
+    skyTop: '#6fb0c2',
+    skyBottom: '#dde7c6',
+    haze: '#e2eacc',
+    cloud: '#ffffff',
+    cloudShade: '#d3dfcd',
+    horizon: 'temples',
+    hills: ['#8fae98', '#3f7c4c', '#235a34'],
+    water: '#4b7e58',
+    waterDeep: '#284832',
+    soil: ['#5a3122', '#713f2a', '#8a5334'],
+    pattern: 'blotch',
+    speck: '#3e2016',
+    outline: '#22120a',
+    crust: '#3d8e38',
+    crustLight: '#7ec64c',
+    crustDark: '#28622a',
+    crustDepth: 7,
+    flecks: [],
+    drips: 0,
+    blades: 4,
+    hang: '#3a7a32',
+    hangLength: 14,
+    accent: '#45261a',
+    scorch: '#1c100a',
+    details: [
+      { kind: 'block', weight: 3, colors: ['#a2a28a', '#55584a', '#c8c8ae'] },
+      { kind: 'root', weight: 4, colors: ['#6a4226', '#2e1a0c', '#8a6040'] },
+      { kind: 'stone', weight: 2, colors: ['#8e8476', '#4a4038', '#b0a698'] },
+    ],
+    detailChance: 28,
+  },
+  dunes: {
+    name: 'Desert dunes',
+    skyTop: '#3e6e94',
+    skyBottom: '#f3aa6a',
+    haze: '#f6c48e',
+    cloud: '#ffdcb4',
+    cloudShade: '#c98c6c',
+    horizon: 'dunes',
+    hills: ['#dba27a', '#cf8c58', '#b06c3c'],
+    water: '#3c8c86',
+    waterDeep: '#1f5658',
+    soil: ['#a9683a', '#bf814a', '#d29c60'],
+    pattern: 'bedded',
+    speck: '#84522a',
+    outline: '#4a2a12',
+    crust: '#f1d19c',
+    crustLight: '#fce8c2',
+    crustDark: '#cda46a',
+    crustDepth: 5,
+    flecks: [],
+    drips: 0,
+    blades: 0,
+    hang: null,
+    hangLength: 0,
+    accent: '#8c5530',
+    scorch: '#36200e',
+    details: [
+      { kind: 'bone', weight: 3, colors: ['#f1e6cc', '#8a6e50', '#fffaf0'] },
+      { kind: 'shell', weight: 2, colors: ['#bfa078', '#6a5034', '#e0c8a0'] },
+      { kind: 'stone', weight: 2, colors: ['#b08a62', '#6a4c30', '#d0ae84'] },
+    ],
+    detailChance: 22,
+  },
+  autumn: {
+    name: 'Autumn woods',
+    skyTop: '#78a6c8',
+    skyBottom: '#efe0c8',
+    haze: '#f1e5d2',
+    cloud: '#ffffff',
+    cloudShade: '#e0d6cc',
+    horizon: 'woods',
+    hills: ['#b9a28e', '#c0703a', '#8e4a26'],
+    water: '#456c78',
+    waterDeep: '#26424e',
+    soil: ['#4a2f1f', '#5e3c26', '#744b2f'],
+    pattern: 'blotch',
+    speck: '#30200f',
+    outline: '#22140a',
+    crust: '#c0602a',
+    crustLight: '#e9a23e',
+    crustDark: '#8a3e1e',
+    crustDepth: 8,
+    flecks: ['#f0be48', '#a8341e', '#6c3a1c', '#dc8434'],
+    drips: 0,
+    blades: 0,
+    hang: '#4a2e1a',
+    hangLength: 6,
+    accent: '#3a2416',
+    scorch: '#1c120a',
+    details: [
+      { kind: 'acorn', weight: 2, colors: ['#b87a3e', '#5a361a', '#dca468'] },
+      { kind: 'root', weight: 3, colors: ['#6a4426', '#2e1c0e', '#8c6440'] },
+      { kind: 'stone', weight: 3, colors: ['#9b958b', '#57524b', '#c4bfb5'] },
+    ],
+    detailChance: 28,
+  },
+  scrapyard: {
+    name: 'Scrapyard',
+    skyTop: '#88a2ae',
+    skyBottom: '#e5d1ae',
+    haze: '#e8d8bb',
+    cloud: '#f5ede0',
+    cloudShade: '#c8bca8',
+    horizon: 'scrap',
+    hills: ['#a8a090', '#8c7462', '#5c4a3e'],
+    water: '#4b5a4e',
+    waterDeep: '#28322a',
+    soil: ['#5c4a3e', '#76604e', '#8e7a66'],
+    pattern: 'junk',
+    speck: '#2e2620',
+    outline: '#1c1612',
+    crust: '#6d6157',
+    crustLight: '#9a8c7d',
+    crustDark: '#4a4038',
+    crustDepth: 4,
+    flecks: [],
+    drips: 0,
+    blades: 0,
+    // Cable and wire trailing out from under the heaps.
+    hang: '#2e2a26',
+    hangLength: 9,
+    accent: '#94522e',
+    scorch: '#141010',
+    details: [
+      { kind: 'tyre', weight: 3, colors: ['#34302e', '#161414', '#5c5754'] },
+      { kind: 'pipe', weight: 2, colors: ['#8b9196', '#3c4044', '#b6bbbf'] },
+      { kind: 'gear', weight: 2, colors: ['#9a6a42', '#4a3020', '#c49468'] },
+    ],
+    detailChance: 30,
+  },
+  seabed: {
+    name: 'Sea floor',
+    // Lit from the surface above: brightest at the top, fading into green-blue murk with depth.
+    skyTop: '#7fc3c4',
+    skyBottom: '#4a9296',
+    haze: '#4f9497',
+    cloud: null,
+    cloudShade: '#000000',
+    horizon: 'seabed',
+    hills: ['#3d7c7c', '#2f6766', '#23514f'],
+    water: '#1c4a55',
+    waterDeep: '#0d2a33',
+    soil: ['#ae9470', '#c3a982', '#d6bf98'],
+    pattern: 'blotch',
+    speck: '#857052',
+    outline: '#33291c',
+    crust: '#5c9658',
+    crustLight: '#98c378',
+    crustDark: '#3c6a40',
+    crustDepth: 5,
+    flecks: [],
+    drips: 0,
+    blades: 3,
+    hang: '#67762f',
+    hangLength: 13,
+    accent: '#8f7a58',
+    scorch: '#221a10',
+    details: [
+      { kind: 'shell', weight: 3, colors: ['#ecd2c0', '#94705c', '#fff2e6'] },
+      { kind: 'crystal', weight: 2, colors: ['#e88f72', '#9a4a3a', '#ffd0c0'] },
+      { kind: 'bone', weight: 1, colors: ['#ece4d0', '#7a6e58', '#fffaf0'] },
+      { kind: 'stone', weight: 2, colors: ['#8a8478', '#4a463e', '#b0aa9c'] },
+    ],
+    detailChance: 28,
+  },
+  graveyard: {
+    name: 'Graveyard',
+    skyTop: '#4c5a66',
+    skyBottom: '#caa883',
+    haze: '#c9b295',
+    cloud: '#9a9ca2',
+    cloudShade: '#5e6068',
+    horizon: 'graves',
+    hills: ['#7d8178', '#5c635a', '#3d443d'],
+    water: '#3f5b4e',
+    waterDeep: '#1f3229',
+    soil: ['#3f3326', '#4d3f2f', '#5e4d3a'],
+    pattern: 'blotch',
+    speck: '#2a2018',
+    outline: '#19130d',
+    crust: '#7b8558',
+    crustLight: '#a6ae7a',
+    crustDark: '#56603c',
+    crustDepth: 6,
+    flecks: [],
+    drips: 0,
+    blades: 3,
+    hang: '#3a2c1e',
+    hangLength: 8,
+    accent: '#2e241a',
+    scorch: '#120d09',
+    details: [
+      { kind: 'skull', weight: 2, colors: ['#e6dcc4', '#5e5242', '#fffaf0'] },
+      { kind: 'bone', weight: 3, colors: ['#e6dcc4', '#6e6250', '#fffaf0'] },
+      { kind: 'stone', weight: 2, colors: ['#8e8a82', '#4a4640', '#b4b0a6'] },
+    ],
+    detailChance: 26,
+  },
+  toybox: {
+    name: 'Toy box',
+    // A papered wall behind the toys, warm under a lamp.
+    skyTop: '#e2cfa8',
+    skyBottom: '#efdfc0',
+    haze: '#efe1c6',
+    cloud: null,
+    cloudShade: '#000000',
+    horizon: 'toys',
+    hills: ['#c9b394', '#b5895c', '#8c5d3c'],
+    water: '#5a7d98',
+    waterDeep: '#33526c',
+    soil: ['#b27a46', '#c9935e', '#ddb07a'],
+    pattern: 'blocks',
+    speck: '#7a4e2c',
+    outline: '#3a2414',
+    crust: '#5e86a8',
+    crustLight: '#90b4cc',
+    crustDark: '#3f6282',
+    crustDepth: 5,
+    flecks: [],
+    drips: 0,
+    blades: 0,
+    hang: null,
+    hangLength: 0,
+    accent: '#b5493a',
+    scorch: '#26160c',
+    details: [
+      { kind: 'stone', weight: 2, colors: ['#6f9cbf', '#34587a', '#d8ecf8'] },
+      { kind: 'stone', weight: 2, colors: ['#cf6a58', '#7a2e24', '#f8d6ce'] },
+      { kind: 'gear', weight: 1, colors: ['#c2a062', '#6a5228', '#e8cc90'] },
+    ],
+    detailChance: 18,
+  },
+  kitchen: {
+    name: 'Kitchen',
+    skyTop: '#d9e2de',
+    skyBottom: '#edf0e9',
+    haze: '#eceee7',
+    cloud: null,
+    cloudShade: '#000000',
+    horizon: 'kitchen',
+    hills: ['#c7cbc5', '#a3aeab', '#7d6c5c'],
+    water: '#6a9ba8',
+    waterDeep: '#3d6b78',
+    soil: ['#dfae3e', '#ebc255', '#f5d679'],
+    pattern: 'cheese',
+    speck: '#c08e2a',
+    outline: '#5e3f10',
+    crust: '#d4862a',
+    crustLight: '#efb052',
+    crustDark: '#a3601c',
+    crustDepth: 4,
+    flecks: [],
+    drips: 0,
+    blades: 0,
+    // Strings of melted cheese under the overhangs.
+    hang: '#f0cc62',
+    hangLength: 7,
+    accent: '#c9962e',
+    scorch: '#3a2408',
+    details: [
+      { kind: 'crystal', weight: 1, colors: ['#fbf3dc', '#c8a860', '#ffffff'] },
+      { kind: 'stone', weight: 2, colors: ['#3e3a34', '#1c1a16', '#6e6a62'] },
+    ],
+    detailChance: 12,
+  },
+  rooftops: {
+    name: 'Rooftops at dusk',
+    skyTop: '#46658a',
+    skyBottom: '#efa972',
+    haze: '#f2c093',
+    cloud: '#f6cfae',
+    cloudShade: '#a6767a',
+    horizon: 'roofs',
+    hills: ['#a69088', '#6f605e', '#463c3c'],
+    water: '#3e5b6a',
+    waterDeep: '#22323e',
+    soil: ['#4d5157', '#5d6269', '#71777f'],
+    pattern: 'slates',
+    speck: '#383b40',
+    outline: '#1b1d21',
+    crust: '#6f7f45',
+    crustLight: '#9ba965',
+    crustDark: '#4b5a2f',
+    crustDepth: 4,
+    flecks: [],
+    drips: 0,
+    blades: 1,
+    hang: '#4b5a2f',
+    hangLength: 7,
+    accent: '#8a6a4a',
+    scorch: '#121315',
+    details: [
+      { kind: 'pipe', weight: 2, colors: ['#7f8589', '#3a3e42', '#a8aeb2'] },
+      { kind: 'block', weight: 2, colors: ['#a0604a', '#5a3022', '#c88a70'] },
+      { kind: 'stone', weight: 1, colors: ['#8a847c', '#45403b', '#aaa49c'] },
+    ],
+    detailChance: 20,
+  },
+  clockwork: {
+    name: 'Clockwork',
+    // A workshop wall: dark panelling above, lamplight lower down where the work is.
+    skyTop: '#5b4a39',
+    skyBottom: '#a98b63',
+    haze: '#b7986d',
+    cloud: null,
+    cloudShade: '#000000',
+    horizon: 'gears',
+    hills: ['#9a8466', '#7a6448', '#55432d'],
+    water: '#4a4a3e',
+    waterDeep: '#26261e',
+    soil: ['#4e4a45', '#5f5a53', '#736d65'],
+    pattern: 'rivets',
+    speck: '#34312d',
+    outline: '#1b1916',
+    crust: '#c49640',
+    crustLight: '#ebc66e',
+    crustDark: '#8f6c2a',
+    crustDepth: 4,
+    flecks: [],
+    drips: 0,
+    blades: 0,
+    hang: null,
+    hangLength: 0,
+    accent: '#9a7440',
+    scorch: '#120f0c',
+    details: [
+      { kind: 'gear', weight: 4, colors: ['#c49a52', '#6a5026', '#ecc880'] },
+      { kind: 'pipe', weight: 2, colors: ['#9a7a4a', '#4a3a22', '#c8a874'] },
+    ],
+    detailChance: 26,
   },
 };
 

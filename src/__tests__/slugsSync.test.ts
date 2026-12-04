@@ -407,7 +407,7 @@ describe('slugs inputs as text', () => {
   });
 
   it('gives every weapon a letter', () => {
-    expect(WEAPONS.length).toBeLessThanOrEqual(36);
+    expect(WEAPONS.length).toBeLessThanOrEqual(62);
     for (const w of WEAPONS) expect(parseInputs(encodeInputs([{ tick: 1, act: { t: 'weapon', w } }]))).toEqual([{ tick: 1, act: { t: 'weapon', w } }]);
   });
 
@@ -417,10 +417,27 @@ describe('slugs inputs as text', () => {
     expect(parseInputs('K1')).toBeNull();
     expect(parseInputs('1T00a')).toBeNull();
     expect(parseInputs('1W~')).toBeNull();
-    // Every one of the 36 digits names a weapon, so one more than the list holds cannot be written at all.
-    expect(WEAPONS.length).toBe(36);
-    expect(parseInputs('1Wz')).toEqual([{ tick: 1, act: { t: 'weapon', w: WEAPONS[35] } }]);
     expect(parseInputs('')).toEqual([]);
+  });
+
+  it('names the first 36 weapons as it did before capitals, and the rest with capitals', () => {
+    // Inputs written before the list passed 36 still read as the same weapons.
+    expect(encodeInputs([{ tick: 1, act: { t: 'weapon', w: WEAPONS[35] } }])).toBe('1Wz');
+    expect(encodeInputs([{ tick: 1, act: { t: 'weapon', w: WEAPONS[10] } }])).toBe('1Wa');
+    expect(WEAPONS.length).toBeGreaterThan(36);
+    expect(encodeInputs([{ tick: 1, act: { t: 'weapon', w: WEAPONS[36] } }])).toBe('1WA');
+    const text = encodeInputs([{ tick: 1, act: { t: 'weapon', w: WEAPONS[36] } }, { tick: 2, act: { t: 'jump' } }]);
+    expect(INPUT_SHAPE.test(text)).toBe(true);
+    expect(parseInputs(text)).toEqual([{ tick: 1, act: { t: 'weapon', w: WEAPONS[36] } }, { tick: 2, act: { t: 'jump' } }]);
+  });
+
+  it('refuses a weapon letter past the end of the list', () => {
+    const past = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'[WEAPONS.length];
+    expect(past).toBeDefined();
+    expect(INPUT_SHAPE.test(`1W${past}`)).toBe(true);
+    expect(parseInputs(`1W${past}`)).toBeNull();
+    expect(parseInputs('1W_')).toBeNull();
+    expect(INPUT_SHAPE.test('1W_')).toBe(false);
   });
 
   it('records an act as it will read back', () => {
@@ -435,6 +452,8 @@ describe('slugs inputs as text', () => {
     const seat = ((slugs.$code as RuleNode).s as RuleNode).$seat as RuleNode;
     expect((seat.in as RuleNode)['.validate']).toContain(`matches(${INPUT_SHAPE.toString()})`);
     expect((seat.prev as RuleNode)['.validate']).toContain(`matches(${INPUT_SHAPE.toString()})`);
+    // `in`, `prev` and every sealed chunk: three copies, each the same shape.
+    expect(JSON.stringify(slugs).split(`matches(${INPUT_SHAPE.toString()})`).length - 1).toBe(3);
   });
 });
 
@@ -482,6 +501,13 @@ describe('slugs settings', () => {
       placing: DEFAULT_OPTIONS.placing,
       crates: DEFAULT_OPTIONS.crates,
       sizes: DEFAULT_OPTIONS.sizes,
+      field: DEFAULT_OPTIONS.field,
+      gravity: DEFAULT_OPTIONS.gravity,
+      blast: DEFAULT_OPTIONS.blast,
+      falls: DEFAULT_OPTIONS.falls,
+      ammo: DEFAULT_OPTIONS.ammo,
+      fixtures: DEFAULT_OPTIONS.fixtures,
+      outfits: DEFAULT_OPTIONS.outfits,
     },
   };
 
@@ -559,7 +585,7 @@ describe('slugs settings', () => {
       level: 5,
       map: 'canyon',
       ground: THEME_IDS[1],
-      options: { turnSeconds: 20, startHp: 200, windScale: 0, mines: 12, barrels: 12, weapons: 'all', roundMinutes: 30, placing: 'players', crates: false, sizes: 'large' },
+      options: { turnSeconds: 20, startHp: 200, windScale: 0, mines: 12, barrels: 12, weapons: 'all', roundMinutes: 30, placing: 'players', crates: false, sizes: 'wild', field: 'large', gravity: 50, blast: 150, falls: 0, ammo: 'endless', fixtures: 'lots', outfits: 'ground' },
     };
     for (const choices of [FIRST, picked]) {
       const settings = settingsOf(choices);

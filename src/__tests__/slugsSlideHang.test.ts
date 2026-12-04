@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { H, ONE, W, advance, explode, fits, newGame, type SlugsState } from '../slugsGameLogic';
+import { FIELD_W, H, ONE, advance, explode, fits, newGame, type SlugsState } from '../slugsGameLogic';
+
+const W = FIELD_W.regular;
 
 /**
  * Flat land at row 300 with a pit `wide` px across at x 1482, the shape on 'forts' (seed 1014)

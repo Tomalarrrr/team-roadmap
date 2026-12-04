@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { BOOST, H, KEY, ONE, W, advance, cloneState, explode, fits, newGame, px, type Input, type SlugEvent, type SlugsState } from '../slugsGameLogic';
+import { FIELD_W, BOOST, H, KEY, ONE, advance, cloneState, explode, fits, newGame, px, type Input, type SlugEvent, type SlugsState } from '../slugsGameLogic';
+
+const W = FIELD_W.regular;
 
 const idle: Input = { keys: 0 };
 const WATER_LINE = 626;

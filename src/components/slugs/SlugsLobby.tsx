@@ -29,6 +29,7 @@ import { MAP_DESIGN_IDS, MAP_DESIGNS } from '../../slugsMaps';
 import { TimeoutError } from '../../utils/fetchWithTimeout';
 import { BEAT_IDLE_MS, POLL_IDLE_MS, silent } from '../swarm/swarmSync';
 import type { Ear } from '../swarm/swarmSync';
+import { MapPicker } from './MapPicker';
 import { onlineDriver, recallRoom, rememberRoom } from './onlineDriver';
 import type { OnlineDriver } from './onlineDriver';
 import { THEME_IDS, THEMES } from './slugThemes';
@@ -100,9 +101,16 @@ const KNOB_NAME: Record<Knob, string> = {
   map: 'Map',
   crates: 'Crates',
   sizes: 'Sizes',
+  field: 'Field',
+  gravity: 'Gravity',
+  blast: 'Blasts',
+  falls: 'Falls',
+  ammo: 'Ammo',
+  fixtures: 'Fixtures',
+  outfits: 'Outfits',
 };
 
-const ADVANCED: Knob[] = ['perTeam', 'sizes', 'map', 'ground', 'turnSeconds', 'weapons', 'startHp', 'windScale', 'mines', 'barrels', 'roundMinutes', 'placing', 'crates'];
+const ADVANCED: Knob[] = ['perTeam', 'sizes', 'field', 'ground', 'turnSeconds', 'weapons', 'startHp', 'windScale', 'mines', 'barrels', 'roundMinutes', 'placing', 'crates', 'fixtures', 'ammo', 'gravity', 'blast', 'falls', 'outfits'];
 
 const LEVEL_NAME = ['', 'Easy', 'Fair', 'Good', 'Hard', 'Best'];
 
@@ -127,7 +135,21 @@ function choiceName(knob: Knob, value: number): string {
     case 'crates':
       return value === 0 ? 'Off' : 'On';
     case 'sizes':
-      return ['Regular', 'Mixed', 'Small', 'Large'][value];
+      return ['Regular', 'Mixed', 'Small', 'Large', 'Tiny', 'Huge', 'Wild'][value];
+    case 'field':
+      return ['Small', 'Regular', 'Large'][value];
+    case 'gravity':
+      return value < 100 ? 'Low' : value > 100 ? 'High' : 'Normal';
+    case 'blast':
+      return value < 100 ? 'Small' : value > 100 ? 'Big' : 'Normal';
+    case 'falls':
+      return value === 0 ? 'Harmless' : value > 100 ? 'Hard' : 'Normal';
+    case 'ammo':
+      return value === 0 ? 'Stocked' : 'Endless';
+    case 'fixtures':
+      return ['None', 'Some', 'Lots'][value];
+    case 'outfits':
+      return ['A hat a team', 'Mixed', 'To suit the ground', 'None'][value];
     default:
       return String(value);
   }
@@ -469,6 +491,17 @@ export function SlugsLobby({ onStart, onBack, inviteCode, choices, onChoices }: 
       {settings && (
         <div className={styles.form}>
           {match.cpu && knobField('level')}
+          {/* The next game's seed is drawn when it starts, so these are each design's ground for the room's last seed: a likeness, not the ground itself. */}
+          <div className={styles.formWide}>
+            <MapPicker
+              value={choicesOf(settings).map}
+              seed={match.seed}
+              field={choicesOf(settings).options.field}
+              ground={choicesOf(settings).ground}
+              disabled={!isHost}
+              onPick={(map) => pick('map', map === 'random' ? RANDOM_MAP : MAP_DESIGN_IDS.indexOf(map))}
+            />
+          </div>
           <button type="button" className={`${styles.formWide} ${styles.linkBtn}`} onClick={() => setAdvanced(!advanced)} aria-expanded={advanced}>
             {advanced ? 'Fewer settings' : 'More settings'}
           </button>

@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  FIELD_W,
   CHARGE_TICKS,
   DEFAULT_OPTIONS,
   GRAVITY,
@@ -10,7 +11,6 @@ import {
   SLUG_HALF_H,
   SPEED_CAP,
   STEEL,
-  W,
   WATER_START,
   WEAPON,
   WEAPONS,
@@ -34,6 +34,8 @@ import {
   type SlugsState,
   type WeaponId,
 } from '../slugsGameLogic';
+
+const W = FIELD_W.regular;
 
 const FLOOR = 400;
 const idle: Input = { keys: 0 };

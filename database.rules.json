@@ -472,8 +472,8 @@
             "game": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() % 1 == 0" },
             "k": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() % 1 == 0" },
             "n": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() % 1 == 0 && newData.val() <= 1000" },
-            "in": { ".validate": "newData.isString() && newData.val().length <= 4096 && newData.val().matches(/^([0-9a-z]{1,5}(K[0-9A-Za-z_-]|[JFRHBSX]|W[0-9a-z]|U[0-9a-z]|G[0-9a-z]|T[0-9a-z]{6}))*$/)" },
-            "prev": { ".validate": "newData.isString() && newData.val().length <= 4096 && newData.val().matches(/^([0-9a-z]{1,5}(K[0-9A-Za-z_-]|[JFRHBSX]|W[0-9a-z]|U[0-9a-z]|G[0-9a-z]|T[0-9a-z]{6}))*$/)" },
+            "in": { ".validate": "newData.isString() && newData.val().length <= 4096 && newData.val().matches(/^([0-9a-z]{1,5}(K[0-9A-Za-z_-]|[JFRHBSX]|W[0-9a-zA-Z]|U[0-9a-z]|G[0-9a-z]|T[0-9a-z]{6}))*$/)" },
+            "prev": { ".validate": "newData.isString() && newData.val().length <= 4096 && newData.val().matches(/^([0-9a-z]{1,5}(K[0-9A-Za-z_-]|[JFRHBSX]|W[0-9a-zA-Z]|U[0-9a-z]|G[0-9a-z]|T[0-9a-z]{6}))*$/)" },
             "base": { ".validate": "newData.isNumber()" },
             "$other": { ".validate": false }
           }
@@ -486,7 +486,7 @@
               ".validate": "($seat == 'a' || $seat == 'b' || $seat == 'c' || $seat == 'd' || $seat == 'e' || $seat == 'f')",
               "$c": {
                 ".write": "newData.exists() && root.child('slugs').child($code).child('m').child('status').val() == 'playing'",
-                ".validate": "$c.matches(/^c[0-9]{1,3}$/) && newData.isString() && newData.val().length <= 4096 && newData.val().matches(/^([0-9a-z]{1,5}(K[0-9A-Za-z_-]|[JFRHBSX]|W[0-9a-z]|U[0-9a-z]|G[0-9a-z]|T[0-9a-z]{6}))*$/) && (!data.exists() || newData.val() == data.val())"
+                ".validate": "$c.matches(/^c[0-9]{1,3}$/) && newData.isString() && newData.val().length <= 4096 && newData.val().matches(/^([0-9a-z]{1,5}(K[0-9A-Za-z_-]|[JFRHBSX]|W[0-9a-zA-Z]|U[0-9a-z]|G[0-9a-z]|T[0-9a-z]{6}))*$/) && (!data.exists() || newData.val() == data.val())"
               }
             }
           }

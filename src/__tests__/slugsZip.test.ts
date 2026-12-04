@@ -1,8 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import {
+  FIELD_W,
   ONE,
   SLUG_HALF_H,
-  W,
   ZIP_HANG,
   advance,
   carve,
@@ -18,6 +18,8 @@ import {
   type SlugsState,
 } from '../slugsGameLogic';
 import { MAP_DESIGN_IDS, buildMap } from '../slugsMaps';
+
+const W = FIELD_W.regular;
 
 const FLOOR = 400;
 const LEFT = 1;

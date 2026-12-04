@@ -6,8 +6,9 @@
 // the same seed gives the same picture on every machine (online players see one
 // battlefield) and the colouring can be tested without a real canvas.
 
-import { BED_TOP, type CrateKind, type Obj } from '../../slugsGameLogic';
+import { BED_TOP, BRIDGE_PLANK, WOOD, type CrateKind, type Obj } from '../../slugsGameLogic';
 import { THEMES, type DetailKind, type Theme, type ThemeId } from './slugThemes';
+import { drawEyeWear, drawWear, MORE_HATS, trailOf, type Fit } from './slugWear';
 
 // Noise
 
@@ -101,6 +102,7 @@ interface Palette {
   crustLight: RGB;
   crustDark: RGB;
   hang: RGB | null;
+  flecks: readonly RGB[];
   accent: RGB;
   scorch: RGB;
   /** Body, shade and light of the pebbles in 'blotch' earth. */
@@ -133,6 +135,7 @@ function paletteOf(id: ThemeId): Palette {
     crustLight: rgb(t.crustLight),
     crustDark: rgb(t.crustDark),
     hang: t.hang ? rgb(t.hang) : null,
+    flecks: t.flecks.map(rgb),
     accent: rgb(t.accent),
     scorch: rgb(t.scorch),
     pebble: pebbleOf(t.soil.map(rgb), rgb(t.outline)),
@@ -147,6 +150,8 @@ function paletteOf(id: ThemeId): Palette {
 /** Girders and anything else the rules add to the land are steel, whatever the theme. The menus' wrecks are painted in it too. */
 export const STEEL_BODY = '#7f878e';
 const STEEL = { body: rgb(STEEL_BODY), light: rgb('#adb4ba'), dark: rgb('#4b5157'), outline: rgb('#1f2226') };
+/** A bridge's planks are weathered timber on every theme, paler than any soil so a deck reads against the land it joins. */
+const PLANKS = { tones: [rgb('#b98d57'), rgb('#a87c4a'), rgb('#c79a63')], light: rgb('#dcb47a'), dark: rgb('#7a5630'), outline: rgb('#2a1c12') };
 
 // Edge distance
 
@@ -287,6 +292,24 @@ function detailsFor(theme: ThemeId, seed: number, w: number, h: number): DetailG
         case 'gear':
           add({ ...base, len: 4 + u * 3, r: 4 + u * 3, ...at(v * 6.28) });
           break;
+        case 'sweet': {
+          // len reaches out over the twisted wrapper ends, r is the sweet itself.
+          const r = 2.4 + u * 1.4;
+          add({ ...base, len: r * 1.9, r, ...at((u - 0.5) * 1.2) });
+          break;
+        }
+        case 'block':
+          add({ ...base, len: 4.5 + u * 3, r: 3 + v * 1.5, ...at((u - 0.5) * 0.35) });
+          break;
+        case 'acorn':
+          add({ ...base, len: 2.8 + u, r: 2 + v * 0.6, ...at((v - 0.5) * 0.8) });
+          break;
+        case 'tyre':
+          add({ ...base, len: 4 + u * 3.5, r: 4 + u * 3.5, ...at(v * 6.28) });
+          break;
+        case 'skull':
+          add({ ...base, len: (3 + u * 1.2) * 1.1, r: 3 + u * 1.2, ...at((v - 0.5) * 0.9) });
+          break;
       }
     }
   }
@@ -366,6 +389,78 @@ function detailTone(d: Detail, x: number, y: number): number {
       if (rim - rho < 0.9 || rho - hole < 0.9) return 2;
       return wy < -d.r * 0.2 ? 3 : 1;
     }
+    case 'sweet': {
+      const rho = Math.sqrt(lx * lx + ly * ly);
+      if (rho <= d.r) {
+        if (rho > d.r - 0.85) return 2;
+        if (wx * 0.7 + wy < -d.r * 0.35 && rho < d.r * 0.7 && rho > d.r * 0.3) return 3;
+        const s = (rho / d.r) * 1.6 - Math.atan2(ly, lx) / Math.PI;
+        return s - Math.floor(s) < 0.3 ? 3 : 1;
+      }
+      // The wrapper twisted shut either side, fanning out to a frilled end.
+      const ax = Math.abs(lx) - d.r * 0.75;
+      if (ax < 0 || Math.abs(lx) > d.len) return 0;
+      const half = ax * 0.75;
+      const ay = Math.abs(ly);
+      if (ay > half) return 0;
+      return half - ay < 0.7 || d.len - Math.abs(lx) < 0.7 ? 2 : 3;
+    }
+    case 'block': {
+      const ax = Math.abs(lx);
+      const ay = Math.abs(ly);
+      if (ax > d.len || ay > d.r) return 0;
+      if (d.len - ax < 0.85 || d.r - ay < 0.85) return 2;
+      if (lx < -d.len + 1.9 || ly < -d.r + 1.9) return 3;
+      // A carved square spiral of a glyph in the face.
+      const gx = lx / (d.r * 0.5);
+      const gy = ly / (d.r * 0.5);
+      const ring = Math.max(Math.abs(gx), Math.abs(gy));
+      if (ring < 1 && ring > 0.62 && !(gx > 0.3 && gy < 0)) return 2;
+      return ring < 0.3 ? 2 : 1;
+    }
+    case 'acorn': {
+      const ny = (ly - d.len * 0.25) / (d.len * 0.78);
+      const nx = lx / d.r;
+      const cy = (ly + d.len * 0.1) / (d.len * 0.5);
+      const cx = lx / (d.r * 1.15);
+      const cap = cy < 0.35 && cx * cx + cy * cy < 1;
+      if (cap) {
+        if (cx * cx + cy * cy > 0.62) return 2;
+        return (Math.floor(lx * 1.3 + 20) + Math.floor(ly * 1.3 + 20)) % 3 === 0 ? 1 : 2;
+      }
+      if (Math.abs(lx) < 0.55 && ly < -d.len * 0.5 && ly > -d.len * 0.95) return 2;
+      const e = nx * nx + ny * ny;
+      if (e > 1) return 0;
+      if (e > 0.7) return 2;
+      return nx < -0.15 && ny < 0.4 ? 3 : 1;
+    }
+    case 'tyre': {
+      const rho = Math.sqrt(lx * lx + ly * ly);
+      if (rho > d.r) return 0;
+      const hub = d.r * 0.48;
+      if (rho < hub * 0.35) return 2;
+      if (rho < hub) return rho > hub - 0.8 ? 2 : 3;
+      if (d.r - rho < 0.85 || rho - hub < 0.6) return 2;
+      // Tread blocks round the outside, a worn sidewall within.
+      if (rho > d.r * 0.82 && Math.cos(Math.atan2(ly, lx) * 14) > 0.3) return 2;
+      return wx + wy < -d.r * 0.4 && rho < d.r * 0.75 ? 3 : 1;
+    }
+    case 'skull': {
+      const r = d.r;
+      const hx = lx / r;
+      const hy = (ly + r * 0.15) / (r * 0.9);
+      const head = hx * hx + hy * hy;
+      const jaw = Math.abs(lx) < r * 0.55 && ly > 0 && ly < r * 1.05;
+      if (head > 1 && !jaw) return 0;
+      if (head > 1 && (r * 0.55 - Math.abs(lx) < 0.8 || r * 1.05 - ly < 0.8)) return 2;
+      if (head <= 1 && head > 0.74 && !(jaw && ly > r * 0.3)) return 2;
+      const ex = Math.abs(lx) - r * 0.38;
+      const ey = ly - r * 0.08;
+      if (ex * ex + ey * ey < r * r * 0.07) return 2;
+      if (ly > r * 0.32 && ly < r * 0.56 && Math.abs(lx) < (ly - r * 0.32) * 0.7) return 2;
+      if (jaw && ly > r * 0.75 && ly < r * 0.75 + 0.7) return 2;
+      return ly < -r * 0.35 && lx < 0 ? 3 : 1;
+    }
   }
 }
 
@@ -396,7 +491,7 @@ const LEAN = 4;
  * world px, so (x1 - x0) * k wide. Pure: no canvas, no randomness beyond the seed.
  * `scorch` (0 none, 1 bare, 2..255 burn strength, one per world px) comes from earlier
  * repaints; pass null for a first paint. Mask values: 0 air, 1 land, 2 girder (painted
- * as steel).
+ * as steel), 4 a bridge's planks (painted as timber).
  *
  * Sizes (crust, grass, shading, outline, burn) are in world px whatever k is; the
  * grit, specks and grass tips use the finer pixel. At k = 2 the edge is also given
@@ -569,6 +664,16 @@ export function terrainPixels(
     const x = X / k;
     const xi = Math.floor(x);
     crustCol[c] = (th.crustDepth + ((hash3(xi, 3, seed) % 3) - 1)) * k + Math.round((valueNoise(x, 0, 17, seed + 5) - 0.5) * 3 * k);
+    if (th.drips > 0) {
+      // Icing run down the face: rounded tongues, each its own width and length.
+      const cell = Math.floor(x / 6);
+      const dh = hash3(cell, 9, seed);
+      if (dh % 100 < 55) {
+        const half = 1 + frac(dh, 8) * 1.4;
+        const at = x - (cell * 6 + half + frac(dh, 16) * (6 - 2 * half));
+        if (Math.abs(at) < half) crustCol[c] += Math.round(th.drips * (0.25 + 0.75 * frac(dh, 24)) * Math.sqrt(1 - (at / half) ** 2) * k);
+      }
+    }
     if (pal.hang) {
       const kk = hash3(X >> 1, 7, seed);
       if (kk % 100 < 20) hangCol[c] = (2 + ((kk >>> 8) % (th.hangLength - 1))) * k - (X & 1) * 2;
@@ -598,6 +703,14 @@ export function terrainPixels(
   let speckX = NaN;
   let speck = false;
   let cobKey = NaN;
+  let pitKey = NaN;
+  let pitX = 0;
+  let pitY = 0;
+  let pitR = 0;
+  let bigKey = NaN;
+  let bigX = 0;
+  let bigY = 0;
+  let bigR = 0;
   const cobX = new Float64Array(9);
   const cobY = new Float64Array(9);
   const cobH = new Uint32Array(9);
@@ -615,6 +728,15 @@ export function terrainPixels(
     } else if (th.pattern === 'plates') {
       noiseRow(nA, colsOf(40), y, 40, s2);
       noiseRow(nB, colsOf(9), y, 9, s1);
+    } else if (th.pattern === 'cake' || th.pattern === 'bedded') {
+      noiseRow(nA, colsOf(60), y, 60, s1);
+      noiseRow(nB, colsOf(8), y, 8, s2);
+    } else if (th.pattern === 'pocked' || th.pattern === 'cheese') {
+      noiseRow(nA, colsOf(40), y, 40, s1);
+      noiseRow(nB, colsOf(12), y, 12, s1 + 7);
+    } else if (th.pattern === 'rivets' || th.pattern === 'blocks' || th.pattern === 'slates') {
+      noiseRow(nA, colsOf(50), y, 50, s1);
+      noiseRow(nB, colsOf(5), y, 5, s2);
     }
     for (let c = 0; c < rw; c++) {
       const X = X0 + c;
@@ -625,6 +747,8 @@ export function terrainPixels(
         pcKey = NaN;
         speckX = NaN;
         cobKey = NaN;
+        pitKey = NaN;
+        bigKey = NaN;
       }
       const j = r * rw + c;
       const o = j * 4;
@@ -635,7 +759,7 @@ export function terrainPixels(
         const ka = landAbove[j];
         if (pal.hang && ka <= hangCol[c]) {
           const above = f - ka * fw;
-          if (!(scorch && scorch[worldOf(ox + c, oy + r - ka)] > 0) && m[above] !== 2) {
+          if (!(scorch && scorch[worldOf(ox + c, oy + r - ka)] > 0) && m[above] !== 2 && m[above] !== WOOD) {
             const col = ka === hangCol[c] ? pal.outline : pal.hang;
             out[o] = col[0];
             out[o + 1] = col[1];
@@ -652,7 +776,7 @@ export function terrainPixels(
       const dn = down[j] / k;
       out[o + 3] = 255;
       if (d <= 4) {
-        const col = v0 === 2 ? STEEL.outline : pal.outline;
+        const col = v0 === 2 ? STEEL.outline : v0 === WOOD ? PLANKS.outline : pal.outline;
         out[o] = col[0];
         out[o + 1] = col[1];
         out[o + 2] = col[2];
@@ -669,6 +793,15 @@ export function terrainPixels(
         out[o + 2] = col[2];
         continue;
       }
+      if (v0 === WOOD) {
+        // Planks seen end on: each its own tone with a dark joint between, lit along the top and shaded beneath.
+        const col = xi % BRIDGE_PLANK === 0 ? PLANKS.outline
+          : uf <= 2.5 * k ? PLANKS.light : dn <= 2 ? PLANKS.dark : PLANKS.tones[hash3(Math.floor(xi / BRIDGE_PLANK), 4, seed) % 3];
+        out[o] = col[0];
+        out[o + 1] = col[1];
+        out[o + 2] = col[2];
+        continue;
+      }
 
       const burn = scorch === null ? 0 : scorch[yi * w + xi];
       const bare = burn > 0;
@@ -677,7 +810,16 @@ export function terrainPixels(
       const sunny = face > 0 ? Math.min(1, face) : 0;
       let shadow = 0;
       if (crust) {
-        const col = uf <= 3 * k ? pal.crustLight : uf === crustCol[c] ? pal.crustDark : pal.crust;
+        let col = uf <= 3 * k ? pal.crustLight : uf === crustCol[c] ? pal.crustDark : pal.crust;
+        if (pal.flecks.length > 0) {
+          // Rods two px long, lying either way, each row's grid shifted so they never line up.
+          const fh = hash3(Math.floor((x + (yi & 1)) / 2), yi, s3 + 17);
+          if (fh % 100 < 5) col = pal.flecks[(fh >>> 8) % pal.flecks.length];
+          else {
+            const fv = hash3(xi, Math.floor((y + (xi & 1)) / 2), s3 + 19);
+            if (fv % 100 < 4) col = pal.flecks[(fv >>> 8) % pal.flecks.length];
+          }
+        }
         red = col[0];
         grn = col[1];
         blu = col[2];
@@ -736,8 +878,9 @@ export function terrainPixels(
             if (v - band < 0.13) mix = 0.45;
             break;
           }
-          case 'cobble': {
-            const C = 13;
+          case 'cobble':
+          case 'junk': {
+            const C = th.pattern === 'junk' ? 17 : 13;
             const gx = x / C;
             const gy = y / C;
             const cx = Math.floor(gx);
@@ -769,12 +912,291 @@ export function terrainPixels(
               } else if (dd < d2) d2 = dd;
             }
             const seam = (Math.sqrt(d2) - Math.sqrt(d1)) * C;
+            if (th.pattern === 'junk') {
+              // Scrap packed tight: each piece its own paint, rust or bare metal, some of it
+              // corrugated sheet at its own angle, with dark gaps between.
+              const pick = (cell >>> 4) % 9;
+              col = pick < 3 ? pal.soil[0] : pick < 6 ? pal.soil[1] : pick < 8 ? pal.soil[2] : pal.accent;
+              if (seam < 1.2) {
+                col = pal.soil[0];
+                mix = 0.55;
+                mixTo = pal.outline;
+              } else if ((cell >>> 12) % 2 === 0) {
+                const a = frac(cell, 16) * Math.PI;
+                const ridge = (gx * Math.cos(a) + gy * Math.sin(a)) * C * 0.45;
+                if (ridge - Math.floor(ridge) < 0.35) {
+                  mixTo = pal.outline;
+                  mix = 0.3;
+                }
+              } else if ((gy - fy) * C < -C * 0.2 && seam > 2) {
+                mixTo = pal.lit;
+                mix = 0.3;
+              }
+              break;
+            }
             if (seam < 1.2) {
               col = pal.soil[0];
               mix = 0.25;
               mixTo = pal.outline;
             } else if ((gy - fy) * C < -C * 0.2 && seam > 2) col = pal.soil[2];
             else col = cell & 0x10000 ? pal.soil[1] : pal.soil[0];
+            break;
+          }
+          case 'cake': {
+            // Sponge baked in layers, darker at each layer's base, with cream and a line of jam
+            // between. The layers sag a little as a cake does, and the sponge is full of air holes.
+            const LAYER = 30;
+            const v = y + nA[c] * 7 + strataCol[c] * 4;
+            const t = v - Math.floor(v / LAYER) * LAYER;
+            if (t < 2.4 || (t >= 4.4 && t < 6.6)) col = pal.lit;
+            else if (t < 4.4) col = pal.accent;
+            else if (t > LAYER - 2.6) col = pal.soil[0];
+            else {
+              // Golden at the top of each layer, where it rose, settling darker toward the base.
+              col = pal.soil[1];
+              const rise = 1 - (t - 6.6) / (LAYER - 9.2);
+              mixTo = rise > 0.5 ? pal.soil[2] : pal.soil[0];
+              mix = Math.abs(rise - 0.5) * 0.7 + (nB[c] - 0.5) * 0.25;
+              if (mix < 0) mix = 0;
+              const hx = Math.floor(x / 3);
+              const hy = Math.floor(y / 3);
+              const hh = hash3(hx, hy, s1 + 61);
+              if (hh % 100 < 22) {
+                const pr = 0.5 + frac(hh, 24) * 0.6;
+                const dx = x - (hx * 3 + 0.8 + frac(hh, 8) * 1.4);
+                const dy = y - (hy * 3 + 0.8 + frac(hh, 16) * 1.4);
+                if (dx * dx + dy * dy < pr * pr) {
+                  col = pal.soil[0];
+                  mixTo = pal.outline;
+                  mix = dy < 0 ? 0.25 : 0;
+                }
+              }
+            }
+            break;
+          }
+          case 'pocked': {
+            // Dust pocked with craters, big and small. The wall nearest the sun lies in its own
+            // shade and the far wall catches the light, inside a raised lip.
+            const n = nA[c] * 0.65 + nB[c] * 0.35 + ((hash3(X, Y, s3) & 63) / 63 - 0.5) * 0.08;
+            col = pal.soil[1];
+            mixTo = n < 0.5 ? pal.soil[0] : pal.soil[2];
+            mix = Math.min(0.9, Math.abs(n - 0.5) * 2.6);
+            const BIG = 46;
+            const SMALL = 13;
+            const bx = Math.floor(x / BIG);
+            if (bx !== bigKey) {
+              bigKey = bx;
+              const hb = hash3(bx, Math.floor(y / BIG), s1 + 91);
+              bigR = hb % 100 < 30 ? 6 + frac(hb, 24) * 10 : 0;
+              const room = BIG - 2 * (bigR * 1.3 + 1);
+              bigX = bx * BIG + bigR * 1.3 + 1 + frac(hb, 8) * room;
+              bigY = Math.floor(y / BIG) * BIG + bigR * 1.3 + 1 + frac(hb, 16) * room;
+            }
+            const sx = Math.floor(x / SMALL);
+            if (sx !== pitKey) {
+              pitKey = sx;
+              const hp = hash3(sx, Math.floor(y / SMALL), s1 + 92);
+              pitR = hp % 100 < 28 ? 1.6 + frac(hp, 24) * 2.4 : 0;
+              const room = SMALL - 2 * (pitR * 1.3 + 0.5);
+              pitX = sx * SMALL + pitR * 1.3 + 0.5 + frac(hp, 8) * room;
+              pitY = Math.floor(y / SMALL) * SMALL + pitR * 1.3 + 0.5 + frac(hp, 16) * room;
+            }
+            for (let q = 0; q < 2; q++) {
+              const pr = q ? bigR : pitR;
+              if (pr === 0) continue;
+              const px = q ? bigX : pitX;
+              const py = q ? bigY : pitY;
+              const dx = x - px;
+              const dy = y - py;
+              const e = (dx * dx + dy * dy) / (pr * pr);
+              if (e >= 1.69) continue;
+              const sun = (dx * SUN_X + dy * SUN_Y) / pr;
+              if (e < 1) {
+                col = pal.soil[0];
+                // The rim's shadow falls across the bowl as a crescent: outside a circle shifted away from the sun.
+                const sx = dx + SUN_X * pr * 0.5;
+                const sy = dy + SUN_Y * pr * 0.5;
+                if (sx * sx + sy * sy > pr * pr * 0.85) {
+                  mixTo = pal.outline;
+                  mix = 0.4;
+                } else if (sun < -0.45 && e > 0.45) {
+                  mixTo = pal.lit;
+                  mix = 0.45;
+                } else mix = 0;
+              } else if (sun > 0) {
+                mixTo = pal.lit;
+                mix = 0.4;
+              } else {
+                mixTo = pal.outline;
+                mix = 0.18;
+              }
+              break;
+            }
+            break;
+          }
+          case 'bedded': {
+            // Sandstone laid down by moving dunes: sets of thin sloping laminae, each set cut off
+            // flat by the one on top, alternate sets leaning opposite ways, each set its own shade.
+            const SET = 20;
+            const v = y + nA[c] * 5 + strataCol[c] * 2;
+            const set = Math.floor(v / SET);
+            const t = v - set * SET;
+            const hs = hash3(set, 5, s3);
+            const lean = (hs & 1 ? 1 : -1) * (0.6 + frac(hs, 8) * 0.5);
+            const lam = (t + x * lean) / 3.4;
+            const li = Math.floor(lam);
+            col = pal.soil[(hs >>> 16) % 3];
+            if (t < 1.3) {
+              mixTo = pal.accent;
+              mix = 0.6;
+            } else if (lam - li < 0.3) {
+              mixTo = hash3(li, set, s1) & 1 ? pal.soil[0] : pal.lit;
+              mix = 0.3;
+            }
+            break;
+          }
+          case 'cheese': {
+            // Paste with round eyes in it, big and small: the top of each hole lies in its own
+            // shadow and the bottom of it catches the light.
+            const n = nA[c] * 0.7 + nB[c] * 0.3;
+            col = pal.soil[1];
+            mixTo = n < 0.5 ? pal.soil[0] : pal.soil[2];
+            mix = Math.min(0.6, Math.abs(n - 0.5) * 1.6);
+            const BIG = 40;
+            const SMALL = 15;
+            const bx = Math.floor(x / BIG);
+            if (bx !== bigKey) {
+              bigKey = bx;
+              const hb = hash3(bx, Math.floor(y / BIG), s1 + 93);
+              bigR = hb % 100 < 40 ? 5 + frac(hb, 24) * 9 : 0;
+              const room = BIG - 2 * (bigR + 1);
+              bigX = bx * BIG + bigR + 1 + frac(hb, 8) * room;
+              bigY = Math.floor(y / BIG) * BIG + bigR + 1 + frac(hb, 16) * room;
+            }
+            const sx = Math.floor(x / SMALL);
+            if (sx !== pitKey) {
+              pitKey = sx;
+              const hp = hash3(sx, Math.floor(y / SMALL), s1 + 94);
+              pitR = hp % 100 < 40 ? 1.5 + frac(hp, 24) * 3.5 : 0;
+              const room = SMALL - 2 * (pitR + 0.5);
+              pitX = sx * SMALL + pitR + 0.5 + frac(hp, 8) * room;
+              pitY = Math.floor(y / SMALL) * SMALL + pitR + 0.5 + frac(hp, 16) * room;
+            }
+            for (let q = 0; q < 2; q++) {
+              const pr = q ? bigR : pitR;
+              if (pr === 0) continue;
+              const dx = x - (q ? bigX : pitX);
+              const dy = y - (q ? bigY : pitY);
+              const e = (dx * dx + dy * dy) / (pr * pr);
+              if (e >= 1) continue;
+              col = pal.soil[0];
+              const sy = dy + pr * 0.45;
+              if (dx * dx + sy * sy > pr * pr * 0.8) {
+                mixTo = pal.outline;
+                mix = 0.4;
+              } else if (dy > pr * 0.35 && e > 0.5) {
+                mixTo = pal.soil[2];
+                mix = 0.6;
+              } else mix = 0;
+              break;
+            }
+            break;
+          }
+          case 'slates': {
+            // Roof slates in courses, each row's rounded tails lying over the heads of the row
+            // below, with a line of shadow under every tail.
+            const ROW = 9;
+            const SLATE = 12;
+            const row = Math.floor(y / ROW);
+            const ly = y - row * ROW;
+            // The row above, set half a slate across from this one, and how far its tail reaches down here.
+            const upX = x + ((row - 1) & 1) * (SLATE / 2);
+            const u = (upX % SLATE) / SLATE - 0.5;
+            const tail = 3 * Math.sqrt(Math.max(0, 1 - 4 * u * u));
+            const under = ly < tail;
+            const id = under ? Math.floor(upX / SLATE) : Math.floor((x + (row & 1) * (SLATE / 2)) / SLATE);
+            const hs = hash3(id, under ? row - 1 : row, s3);
+            col = pal.soil[hs % 3];
+            if (!under && ly - tail < 1.3) {
+              mixTo = pal.outline;
+              mix = 0.5;
+            } else if (under && tail - ly < 0.8) {
+              mixTo = pal.lit;
+              mix = 0.3;
+            } else if (nB[c] > 0.75) {
+              mixTo = pal.soil[2];
+              mix = 0.25;
+            }
+            break;
+          }
+          case 'rivets': {
+            // Iron plate riveted at its seams: each plate its own tone with a little tarnish,
+            // a dark seam with a lit lip under it, and a row of round heads along each one.
+            const PH = 22;
+            const PW = 40;
+            const row = Math.floor(y / PH);
+            const ly = y - row * PH;
+            const shift = (hash3(row, 4, s3) % PW);
+            const pcol = Math.floor((x + shift) / PW);
+            const lx = x + shift - pcol * PW;
+            const hp = hash3(pcol, row, s3);
+            col = pal.soil[hp % 3];
+            if (nA[c] > 0.66) {
+              mixTo = pal.accent;
+              mix = (nA[c] - 0.66) * 1.4;
+            }
+            if (ly < 1 || lx < 1) {
+              col = pal.soil[0];
+              mixTo = pal.outline;
+              mix = 0.55;
+            } else if (ly < 2 || lx < 2) {
+              mixTo = pal.lit;
+              mix = 0.3;
+            } else {
+              // The nearest rivet: along the top seam every 6 px, and down the left seam.
+              const rx = ly < 6 ? lx - (Math.floor(lx / 6) * 6 + 3) : lx - 3.5;
+              const ry = ly < 6 ? ly - 3.5 : ly - (Math.floor(ly / 6) * 6 + 3);
+              const rr = rx * rx + ry * ry;
+              if ((ly < 6 || lx < 6) && rr < 1.4) {
+                mixTo = rx + ry < -0.4 ? pal.lit : pal.outline;
+                mix = rx + ry < -0.4 ? 0.45 : 0.35;
+              } else if (nB[c] > 0.8) {
+                mixTo = pal.soil[2];
+                mix = 0.2;
+              }
+            }
+            break;
+          }
+          case 'blocks': {
+            // Wooden toy blocks stacked in courses, a few painted, each bevelled: lit along its
+            // top and left, shaded along its bottom and right, wood grain running across the bare ones.
+            const B = 15;
+            const row = Math.floor(y / B);
+            const ly = y - row * B;
+            const shift = hash3(row, 6, s3) % B;
+            const bc = Math.floor((x + shift) / B);
+            const lx = x + shift - bc * B;
+            const hb = hash3(bc, row, s3);
+            const paint = hb % 7;
+            col = paint === 0 ? pal.accent : paint === 1 ? pal.crust : paint === 2 ? pal.lit : pal.soil[1 + (hb >>> 8) % 2];
+            const edge = Math.min(lx, ly, B - lx, B - ly);
+            if (edge < 0.8) {
+              col = pal.soil[0];
+              mixTo = pal.outline;
+              mix = 0.6;
+            } else if (edge < 2.2) {
+              mixTo = lx < 2.2 || ly < 2.2 ? pal.lit : pal.outline;
+              mix = lx < 2.2 || ly < 2.2 ? 0.35 : 0.3;
+            } else if (paint < 3) {
+              // A raised panel on a painted face.
+              if (edge > 3.6 && edge < 4.6) {
+                mixTo = pal.outline;
+                mix = 0.22;
+              }
+            } else if (nB[c] > 0.62) {
+              mixTo = pal.soil[0];
+              mix = (nB[c] - 0.62) * 1.2;
+            }
             break;
           }
           case 'plates': {
@@ -955,7 +1377,7 @@ function grass(
   for (let fy = Math.max(1, oy); fy < Math.min(fh, oy + rh + most + 1); fy++) {
     for (let fx = c0; fx < c1; fx++) {
       const base = fy * fw + fx;
-      if (m[base] === 0 || m[base] === 2 || m[base - fw] !== 0) continue;
+      if (m[base] === 0 || m[base] === 2 || m[base] === WOOD || m[base - fw] !== 0) continue;
       const len = lenOf[fx - c0];
       if (len === 0) continue;
       if (scorch && scorch[worldOf(fx, fy)] > 0) continue;
@@ -1320,13 +1742,28 @@ export interface SlugPose {
   /** Walk cycle counter: one full stretch and squeeze every 18 counts (the rules' WALK_CYCLE length). */
   crawl: number;
   hat?: string;
+  /** Costume pieces worn besides the hat: names from slugWear's WEAR. */
+  wear?: readonly string[];
   /** The team's colour, worn as a band round the neck. */
   band?: string;
   /** WeaponId. While set and the slug is idle or aiming, its lower feelers are left for drawHeldWeapon to draw round the grip. */
   weapon?: string;
   /** Dusted with salt. */
   salted?: boolean;
+  /**
+   * Where the eyes point, as a unit vector in world directions (y down), when they are watching
+   * something rather than the aim: a shell in flight, a blast, whoever's turn it is. Standing poses only.
+   */
+  look?: { x: number; y: number };
+  /** A passing reaction over the pose: see slugMood.ts for what sets each one. */
+  mood?: SlugMood;
 }
+
+/**
+ * worried: something about to go off is close. glad: its side just hit someone. dismayed: a
+ * teammate was hit. dazed: it landed hard. Art direction §6 lists the faces.
+ */
+export type SlugMood = 'worried' | 'glad' | 'dismayed' | 'dazed';
 
 /** One natural palette for every slug: teams are told apart by the neck band (SlugPose.band), hat and label. */
 export const SLUG_COLOURS = {
@@ -1346,7 +1783,7 @@ export const SLUG_COLOURS = {
 const C = SLUG_COLOURS;
 const LINE = 0.95;
 
-type EyeState = 'open' | 'blink' | 'shut' | 'happy' | 'wide' | 'sad';
+type EyeState = 'open' | 'blink' | 'shut' | 'happy' | 'wide' | 'sad' | 'dizzy';
 type Mouth = 'smile' | 'open' | 'frown' | 'o';
 
 interface Form {
@@ -1367,6 +1804,8 @@ interface Form {
   breath: number;
   /** Under about 2.5 device px per world px the face is a few pixels wide: bigger eyes, no glint. */
   small: boolean;
+  /** Radians a dizzy eye's spiral has turned. */
+  spin: number;
 }
 
 const BLINK_EVERY = 3700;
@@ -1393,6 +1832,7 @@ function formOf(p: SlugPose): Form {
     lookY: -Math.sin(a),
     breath,
     small: false,
+    spin: 0,
   };
   switch (p.anim) {
     case 'idle':
@@ -1479,6 +1919,64 @@ function formOf(p: SlugPose): Form {
       f.lookY = -1;
       break;
   }
+  // Watching something: the eyes follow it, except while aiming, when they stay on the sights.
+  if (p.look && (p.anim === 'idle' || p.anim === 'crawl')) {
+    f.lookX = p.look.x * p.facing;
+    f.lookY = p.look.y;
+  }
+  if (!p.mood || (p.anim !== 'idle' && p.anim !== 'aim' && p.anim !== 'crawl')) return f;
+  // Aiming or crawling, only the face reacts: the body is busy.
+  const whole = p.anim === 'idle';
+  switch (p.mood) {
+    case 'worried':
+      f.eyes = 'wide';
+      f.mouth = 'o';
+      if (whole) {
+        // Hunched, stalks drawn in and quivering, the head pulled back from what it is watching. Not drawn in so far
+        // that a hat hides the eyes: they are the worry.
+        f.stalk = 4.2;
+        f.sy = 0.93;
+        f.sx = 1.05;
+        f.lean = -f.lookX * 0.9;
+        f.frontA = 0.15 + 0.07 * Math.sin(t / 31);
+        f.backA = -0.2 + 0.07 * Math.sin(t / 37);
+      }
+      break;
+    case 'glad':
+      f.eyes = 'happy';
+      f.mouth = 'open';
+      if (whole) {
+        f.stalk = 5.3;
+        f.sy = 1 + 0.04 * Math.sin(t / 80);
+        f.frontA = 0.1 + 0.4 * Math.sin(t / 90);
+        f.backA = -0.3 - 0.4 * Math.sin(t / 90 + 0.8);
+      }
+      break;
+    case 'dismayed':
+      f.eyes = 'sad';
+      f.mouth = 'frown';
+      if (whole) {
+        // Stalks drooping forward, the head sunk.
+        f.stalk = 4.4;
+        f.sy = 0.96;
+        f.lean = -0.4;
+        f.frontA = 0.75;
+        f.backA = 0.5;
+      }
+      break;
+    case 'dazed':
+      f.eyes = 'dizzy';
+      f.mouth = 'frown';
+      f.spin = t / 110;
+      if (whole) {
+        // The head and stalks circle out of step, as if the ground were still moving.
+        f.stalk = 4.6;
+        f.lean = 0.9 * Math.sin(t / 170);
+        f.frontA = 0.3 + 0.45 * Math.sin(t / 170);
+        f.backA = 0.1 + 0.45 * Math.sin(t / 170 + 1.6);
+      }
+      break;
+  }
   return f;
 }
 
@@ -1491,12 +1989,29 @@ function strokeTwice(ctx: CanvasRenderingContext2D, path: Path2D, colour: string
   ctx.stroke(path);
 }
 
+const eyeRadius = (f: Form) => (f.eyes === 'wide' ? 1.55 : 1.38) * (f.small ? 1.3 : 1);
+
 function drawEye(ctx: CanvasRenderingContext2D, x: number, y: number, f: Form): void {
-  const r = (f.eyes === 'wide' ? 1.55 : 1.38) * (f.small ? 1.3 : 1);
+  const r = eyeRadius(f);
   ctx.lineWidth = f.small ? 0.55 : 0.7;
   ctx.strokeStyle = C.outline;
   ctx.beginPath();
   ctx.arc(x, y, r, 0, TAU);
+  if (f.eyes === 'dizzy') {
+    ctx.fillStyle = C.eye;
+    ctx.fill();
+    ctx.stroke();
+    ctx.strokeStyle = C.pupil;
+    ctx.lineWidth = f.small ? 0.42 : 0.3;
+    ctx.beginPath();
+    for (let i = 0; i <= 14; i++) {
+      const a = f.spin + i * 0.8;
+      const d = (r - 0.25) * (i / 14);
+      ctx.lineTo(x + Math.cos(a) * d, y + Math.sin(a) * d);
+    }
+    ctx.stroke();
+    return;
+  }
   if (f.eyes === 'open' || f.eyes === 'wide') {
     ctx.fillStyle = C.eye;
     ctx.fill();
@@ -1537,7 +2052,13 @@ function drawEye(ctx: CanvasRenderingContext2D, x: number, y: number, f: Form): 
   ctx.stroke();
 }
 
-function drawStalk(ctx: CanvasRenderingContext2D, bx: number, by: number, angle: number, f: Form, back: boolean): void {
+/** What a slug has on besides its hat, and where this pose has put the parts it is worn on. */
+interface Worn {
+  ids: readonly string[];
+  fit: Fit;
+}
+
+function drawStalk(ctx: CanvasRenderingContext2D, bx: number, by: number, angle: number, f: Form, back: boolean, worn?: Worn): void {
   const tx = bx + Math.sin(angle) * f.stalk;
   const ty = by - Math.cos(angle) * f.stalk;
   const path = new Path2D();
@@ -1545,6 +2066,8 @@ function drawStalk(ctx: CanvasRenderingContext2D, bx: number, by: number, angle:
   path.quadraticCurveTo(bx + Math.sin(angle * 0.4) * f.stalk * 0.55, by - Math.cos(angle * 0.4) * f.stalk * 0.55, tx, ty);
   strokeTwice(ctx, path, back ? C.shade : C.body, 1.05);
   drawEye(ctx, tx, ty, f);
+  // Glasses and the like ride on the eye, wherever the stalk has swung it.
+  if (worn) drawEyeWear(ctx, worn.ids, tx, ty, eyeRadius(f), !back, worn.fit);
 }
 
 function drawMouth(ctx: CanvasRenderingContext2D, x: number, y: number, mouth: Mouth): void {
@@ -1669,8 +2192,22 @@ function drawUpright(ctx: CanvasRenderingContext2D, pose: SlugPose, f: Form): vo
 
   const frontBase = P(1.9, -6.5);
   const backBase = P(0.2, -6.6);
+  // Costume pieces are placed through the same squash and lean as the body, so they stay on it in every pose.
+  const worn: Worn | undefined = pose.wear?.length ? {
+    ids: pose.wear,
+    fit: {
+      collar: P(5.0, 1.6),
+      knot: P(-4.4, 2.3),
+      throat: P(4.9, 3.6),
+      back: P(-4.4, -2.3),
+      band: pose.band,
+      trail: trailOf(pose.anim),
+      floor: pose.anim === 'jump' || pose.anim === 'drown' ? Infinity : 7.7,
+    },
+  } : undefined;
 
-  drawStalk(ctx, backBase[0], backBase[1], f.backA, f, true);
+  if (worn) drawWear(ctx, worn.ids, 'behind', worn.fit, pose.t);
+  drawStalk(ctx, backBase[0], backBase[1], f.backA, f, true, worn);
 
   ctx.fillStyle = C.shade;
   ctx.fill(body);
@@ -1807,11 +2344,15 @@ function drawUpright(ctx: CanvasRenderingContext2D, pose: SlugPose, f: Form): vo
     drawFeeler(ctx, ...P(4.8, -2.7), ...P(6.5, -2.1));
     drawFeeler(ctx, ...P(4.7, -1.9), ...P(6.1, -1.0));
   }
+  if (worn) drawWear(ctx, worn.ids, 'on', worn.fit, pose.t);
   if (pose.hat) {
     const [hx, hy] = P(0.3, -6.7);
     drawHat(ctx, pose.hat, hx, hy, f.lean * 0.1 + (pose.anim === 'dead' ? 0.25 : 0), pose.t);
+    // A tall hat would stand in front of the far eye, which was drawn first to go behind the head: that stalk is
+    // drawn again over the hat, so the hat sits behind both and no face is left with one eye.
+    if (HATS[pose.hat].tall) drawStalk(ctx, backBase[0], backBase[1], f.backA, f, true, worn);
   }
-  drawStalk(ctx, frontBase[0], frontBase[1], f.frontA, f, false);
+  drawStalk(ctx, frontBase[0], frontBase[1], f.frontA, f, false, worn);
 }
 
 function drawCurled(ctx: CanvasRenderingContext2D, pose: SlugPose, f: Form): void {
@@ -1819,7 +2360,21 @@ function drawCurled(ctx: CanvasRenderingContext2D, pose: SlugPose, f: Form): voi
   ctx.rotate(Math.sin(pose.t / 110) * 0.25);
   const ball = new Path2D();
   ball.arc(0, 0, 5.3, 0, TAU);
-  drawStalk(ctx, -0.4, -4.4, -0.5, f, true);
+  // Curled, the band runs up to the rim at the upper right; loose cloth is tied there and streams up as it falls.
+  const worn: Worn | undefined = pose.wear?.length ? {
+    ids: pose.wear,
+    fit: {
+      collar: [4.4, -4.1],
+      knot: [4.3, -4.0],
+      throat: [4.7, -2.4],
+      back: [-4.5, -2.6],
+      band: pose.band,
+      trail: trailOf('fall'),
+      floor: Infinity,
+    },
+  } : undefined;
+  if (worn) drawWear(ctx, worn.ids, 'behind', worn.fit, pose.t);
+  drawStalk(ctx, -0.4, -4.4, -0.5, f, true, worn);
   ctx.fillStyle = C.shade;
   ctx.fill(ball);
   ctx.save();
@@ -1898,14 +2453,17 @@ function drawCurled(ctx: CanvasRenderingContext2D, pose: SlugPose, f: Form): voi
   ctx.ellipse(2.6, -3.9, 0.95, 0.42, 0.7, 0, TAU);
   ctx.fill();
   drawMouth(ctx, 3.0, 0.4, f.mouth);
+  if (worn) drawWear(ctx, worn.ids, 'on', worn.fit, pose.t);
   if (pose.hat) drawHat(ctx, pose.hat, 0.6, -5.1, 0.2, pose.t);
-  drawStalk(ctx, 1.4, -4.3, 0.7, f, false);
+  drawStalk(ctx, 1.4, -4.3, 0.7, f, false, worn);
 }
 
 // Hats
 
 export interface Hat {
   name: string;
+  /** Rises over the far eye, so that eye's stalk is drawn in front of it: see drawUpright. */
+  tall?: boolean;
   /** Drawn with the origin on top of the head, +x towards the face, before the front eye stalk. */
   draw(ctx: CanvasRenderingContext2D, t: number): void;
 }
@@ -2087,13 +2645,15 @@ export const HATS: Record<string, Hat> = {
       ctx.fill();
     },
   },
+  ...MORE_HATS,
 };
 
 export const HAT_IDS = Object.keys(HATS);
 
 function drawHat(ctx: CanvasRenderingContext2D, id: string, x: number, y: number, tilt: number, t: number): void {
   const hat = HATS[id];
-  if (!hat) return;
+  // A bare head where a hat was dealt would pass for a slug with none: a name with no painter says so instead.
+  if (!hat) throw new Error(`No hat is called ${id}`);
   ctx.save();
   ctx.translate(x, y);
   ctx.rotate(tilt);
@@ -2278,6 +2838,258 @@ function hailstoneArt(ctx: CanvasRenderingContext2D, x: number, y: number, r: nu
   }, 0.6);
   ctx.fillStyle = 'rgba(255,255,255,0.8)';
   ctx.fillRect(x - r * 0.45, y - r * 0.5, r * 0.6, r * 0.35);
+}
+
+/** A glossy horse chestnut with its pale scar; `half` draws one of the pieces it cracks into, cut face up. */
+function conkerArt(ctx: CanvasRenderingContext2D, x: number, half: boolean): void {
+  if (half) {
+    shape(ctx, '#7a3b1f', (p) => {
+      p.moveTo(x - 2.4, -0.2);
+      p.quadraticCurveTo(x - 2.3, 2.4, x, 2.5);
+      p.quadraticCurveTo(x + 2.3, 2.4, x + 2.4, -0.2);
+      p.closePath();
+    }, 0.6);
+    shape(ctx, '#efe3c2', (p) => p.ellipse(x, -0.3, 2.3, 0.9, 0, 0, TAU), 0.5);
+    return;
+  }
+  shape(ctx, '#7a3b1f', (p) => p.ellipse(x, 0, 2.9, 2.7, 0, 0, TAU), 0.75);
+  shape(ctx, '#d8c39a', (p) => p.ellipse(x + 0.9, 1.5, 1.5, 1.0, -0.4, 0, TAU), 0.45);
+  ctx.fillStyle = 'rgba(255,255,255,0.45)';
+  ctx.beginPath();
+  ctx.ellipse(x - 1.2, -1.2, 0.9, 0.5, -0.6, 0, TAU);
+  ctx.fill();
+}
+
+/** A rubber sink plug with its ring and a few links of chain. */
+function plugArt(ctx: CanvasRenderingContext2D, x: number): void {
+  shape(ctx, '#2f3438', (p) => {
+    p.moveTo(x - 2.8, -0.6);
+    p.lineTo(x + 2.8, -0.6);
+    p.lineTo(x + 2.1, 1.8);
+    p.lineTo(x - 2.1, 1.8);
+    p.closePath();
+  }, 0.7);
+  shape(ctx, '#b9bec3', (p) => p.roundRect(x - 3.1, -1.3, 6.2, 1.0, 0.4), 0.55);
+  ctx.strokeStyle = C.outline;
+  ctx.lineWidth = 0.45;
+  ctx.beginPath();
+  ctx.arc(x, -2.3, 0.9, 0, TAU);
+  ctx.stroke();
+  ctx.fillStyle = '#b9bec3';
+  for (const [dx, dy] of [[-1.3, -3.3], [-2.4, -3.8], [-3.5, -3.6]] as const) {
+    ctx.beginPath();
+    ctx.arc(x + dx, dy, 0.38, 0, TAU);
+    ctx.fill();
+  }
+}
+
+/** A tap wheel on a stub of pipe: the geyser is turned on, not thrown. */
+function valveArt(ctx: CanvasRenderingContext2D): void {
+  shape(ctx, '#8a9096', (p) => p.roundRect(-0.6, -0.9, 3.4, 1.8, 0.4), 0.6);
+  shape(ctx, '#8a9096', (p) => p.roundRect(2.4, -3.2, 1.4, 2.6, 0.3), 0.55);
+  shape(ctx, '#c4473a', (p) => {
+    p.arc(3.1, -3.6, 2.4, 0, TAU);
+    p.moveTo(3.1 + 1.3, -3.6);
+    p.arc(3.1, -3.6, 1.3, 0, TAU, true);
+  }, 0.6);
+  ctx.strokeStyle = '#c4473a';
+  ctx.lineWidth = 0.55;
+  ctx.beginPath();
+  ctx.moveTo(1.4, -3.6);
+  ctx.lineTo(4.8, -3.6);
+  ctx.moveTo(3.1, -5.3);
+  ctx.lineTo(3.1, -1.9);
+  ctx.stroke();
+  shape(ctx, STEEL_DARK, (p) => p.arc(3.1, -3.6, 0.6, 0, TAU), 0.45);
+}
+
+/** Where a geyser comes up: a wet lip round a dark hole, with the ground's top at y 0. */
+function ventArt(ctx: CanvasRenderingContext2D, t: number): void {
+  shape(ctx, '#6d6a62', (p) => {
+    p.moveTo(-5.2, 1.4);
+    p.quadraticCurveTo(-4.2, -1.4, -1.6, -0.6);
+    p.lineTo(1.6, -0.6);
+    p.quadraticCurveTo(4.2, -1.4, 5.2, 1.4);
+    p.closePath();
+  }, 0.6);
+  shape(ctx, '#1e2a30', (p) => p.ellipse(0, -0.3, 2.0, 0.8, 0, 0, TAU), 0.45);
+  // Bubbles rise and burst at the mouth, each on its own beat.
+  ctx.fillStyle = '#cfe6ee';
+  for (let k = 0; k < 3; k++) {
+    const phase = ((t / 420 + k / 3) % 1);
+    ctx.globalAlpha = 1 - phase;
+    ctx.beginPath();
+    ctx.arc(-1 + k, -1 - phase * 4, 0.35 + phase * 0.35, 0, TAU);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
+/** A lumpy pat of mud with a pebble and a stalk of grass in it. */
+function mudArt(ctx: CanvasRenderingContext2D, x: number): void {
+  shape(ctx, '#6b4a2b', (p) => {
+    p.moveTo(x - 3.0, 1.4);
+    p.quadraticCurveTo(x - 3.6, -1.0, x - 1.6, -1.6);
+    p.quadraticCurveTo(x - 0.4, -3.0, x + 1.2, -1.9);
+    p.quadraticCurveTo(x + 3.4, -1.6, x + 3.0, 1.0);
+    p.quadraticCurveTo(x + 2.4, 2.6, x, 2.2);
+    p.quadraticCurveTo(x - 2.2, 2.7, x - 3.0, 1.4);
+    p.closePath();
+  }, 0.75);
+  ctx.fillStyle = '#4e3520';
+  for (const [dx, dy, r] of [[-1.4, 0.4, 0.55], [1.2, 0.8, 0.45], [0.2, -0.9, 0.4]] as const) {
+    ctx.beginPath();
+    ctx.arc(x + dx, dy, r, 0, TAU);
+    ctx.fill();
+  }
+  shape(ctx, '#9a978d', (p) => p.ellipse(x + 1.9, -0.4, 0.7, 0.55, 0, 0, TAU), 0.4);
+  ctx.strokeStyle = '#7a9548';
+  ctx.lineWidth = 0.45;
+  ctx.beginPath();
+  ctx.moveTo(x - 0.6, -2.2);
+  ctx.quadraticCurveTo(x - 0.9, -3.6, x - 1.9, -4.2);
+  ctx.stroke();
+}
+
+/** A painted wooden boomerang, elbow at `x`, arms opening to the right. */
+function boomerangArt(ctx: CanvasRenderingContext2D, x: number): void {
+  shape(ctx, '#c98a3c', (p) => {
+    p.moveTo(x - 1.2, 0);
+    p.quadraticCurveTo(x + 0.6, -2.8, x + 4.8, -3.4);
+    p.quadraticCurveTo(x + 5.3, -2.6, x + 4.6, -2.2);
+    p.quadraticCurveTo(x + 1.6, -1.6, x + 0.6, 0);
+    p.quadraticCurveTo(x + 1.6, 1.6, x + 4.6, 2.2);
+    p.quadraticCurveTo(x + 5.3, 2.6, x + 4.8, 3.4);
+    p.quadraticCurveTo(x + 0.6, 2.8, x - 1.2, 0);
+    p.closePath();
+  }, 0.65);
+  ctx.strokeStyle = '#c4473a';
+  ctx.lineWidth = 0.5;
+  ctx.beginPath();
+  ctx.moveTo(x + 2.4, -2.9);
+  ctx.lineTo(x + 2.0, -1.7);
+  ctx.moveTo(x + 2.4, 2.9);
+  ctx.lineTo(x + 2.0, 1.7);
+  ctx.stroke();
+  ctx.strokeStyle = '#2a8a8a';
+  ctx.beginPath();
+  ctx.moveTo(x + 3.4, -3.2);
+  ctx.lineTo(x + 3.1, -2.0);
+  ctx.moveTo(x + 3.4, 3.2);
+  ctx.lineTo(x + 3.1, 2.0);
+  ctx.stroke();
+}
+
+/** A glass marble with a twist of colour inside. */
+function marbleArt(ctx: CanvasRenderingContext2D, x: number, y: number, r: number): void {
+  shape(ctx, '#8fc4dd', (p) => p.arc(x, y, r, 0, TAU), 0.55);
+  ctx.strokeStyle = '#e0703a';
+  ctx.lineWidth = r * 0.45;
+  ctx.beginPath();
+  ctx.moveTo(x - r * 0.6, y + r * 0.3);
+  ctx.quadraticCurveTo(x, y - r * 0.7, x + r * 0.6, y + r * 0.2);
+  ctx.stroke();
+  ctx.fillStyle = 'rgba(255,255,255,0.75)';
+  ctx.beginPath();
+  ctx.arc(x - r * 0.4, y - r * 0.45, r * 0.28, 0, TAU);
+  ctx.fill();
+}
+
+/** A forked catapult along +x from its handle, its band drawn back round a marble. */
+function slingArt(ctx: CanvasRenderingContext2D): void {
+  shape(ctx, '#8a5a2e', (p) => {
+    p.moveTo(-1.0, -0.4);
+    p.lineTo(2.2, -0.4);
+    p.lineTo(4.6, -3.6);
+    p.lineTo(5.6, -3.0);
+    p.lineTo(3.4, -0.1);
+    p.lineTo(5.6, 2.8);
+    p.lineTo(4.6, 3.4);
+    p.lineTo(2.2, 0.4);
+    p.lineTo(-1.0, 0.4);
+    p.closePath();
+  }, 0.55);
+  ctx.strokeStyle = '#c4473a';
+  ctx.lineWidth = 0.5;
+  ctx.beginPath();
+  ctx.moveTo(5.1, -3.3);
+  ctx.lineTo(1.6, -1.4);
+  ctx.moveTo(5.1, 3.1);
+  ctx.lineTo(1.6, 1.2);
+  ctx.stroke();
+  marbleArt(ctx, 1.2, -0.1, 1.3);
+}
+
+/** A spear gun along +x from its grip: wooden stock, steel barrel, and the barbed head out past the muzzle. */
+function harpoonArt(ctx: CanvasRenderingContext2D, length: number): void {
+  shape(ctx, '#8a5a2e', (p) => {
+    p.moveTo(-3.0, -0.9);
+    p.lineTo(0.6, -0.9);
+    p.lineTo(0.6, 0.9);
+    p.lineTo(-0.4, 0.9);
+    p.lineTo(-1.2, 2.8);
+    p.lineTo(-2.4, 2.8);
+    p.lineTo(-2.0, 0.9);
+    p.lineTo(-3.0, 0.9);
+    p.closePath();
+  }, 0.6);
+  shape(ctx, STEEL_DARK, (p) => p.roundRect(0.4, -0.7, length, 1.4, 0.4), 0.55);
+  shape(ctx, '#b9bec3', (p) => p.roundRect(0.6, -0.25, length + 1.6, 0.5, 0.2), 0.4);
+  shape(ctx, '#b9bec3', (p) => {
+    const tip = length + 2.2;
+    p.moveTo(tip + 1.8, 0);
+    p.lineTo(tip - 0.4, -1.2);
+    p.lineTo(tip, 0);
+    p.lineTo(tip - 0.4, 1.2);
+    p.closePath();
+  }, 0.45);
+}
+
+/** A flat, smooth pebble, seen edge-on enough to show it is flat. */
+function skimmerArt(ctx: CanvasRenderingContext2D, x: number): void {
+  shape(ctx, '#8d9599', (p) => p.ellipse(x, 0, 3.0, 1.5, -0.15, 0, TAU), 0.65);
+  ctx.fillStyle = '#6f777b';
+  ctx.beginPath();
+  ctx.ellipse(x + 0.6, 0.6, 2.1, 0.55, -0.15, 0, TAU);
+  ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.45)';
+  ctx.beginPath();
+  ctx.ellipse(x - 1.0, -0.6, 1.1, 0.35, -0.15, 0, TAU);
+  ctx.fill();
+}
+
+/** A rubber duck, held up to call the bath in. */
+function duckArt(ctx: CanvasRenderingContext2D): void {
+  shape(ctx, '#f2c230', (p) => {
+    p.moveTo(-0.4, 1.8);
+    p.quadraticCurveTo(-1.0, -0.2, 0.8, -0.2);
+    p.quadraticCurveTo(0.6, -2.8, 2.6, -2.8);
+    p.quadraticCurveTo(4.4, -2.8, 4.0, -0.6);
+    p.quadraticCurveTo(5.4, 0.2, 4.6, 1.8);
+    p.closePath();
+  }, 0.6);
+  shape(ctx, '#e0703a', (p) => p.ellipse(4.5, -1.6, 0.9, 0.45, 0.2, 0, TAU), 0.4);
+  ctx.fillStyle = C.outline;
+  ctx.beginPath();
+  ctx.arc(3.0, -2.0, 0.35, 0, TAU);
+  ctx.fill();
+}
+
+/** A cast-iron bath on four clawed feet, enamel inside, the rim along its top. */
+function bathArt(ctx: CanvasRenderingContext2D): void {
+  for (const fx of [-4.2, 3.4]) shape(ctx, '#c9a227', (p) => p.roundRect(fx, 2.2, 0.9, 1.4, 0.3), 0.45);
+  shape(ctx, '#f4f1ea', (p) => {
+    p.moveTo(-6.0, -2.4);
+    p.lineTo(6.0, -2.4);
+    p.quadraticCurveTo(5.6, 2.6, 2.6, 2.8);
+    p.lineTo(-3.4, 2.8);
+    p.quadraticCurveTo(-5.8, 2.6, -6.0, -2.4);
+    p.closePath();
+  }, 0.7);
+  shape(ctx, '#e6e1d6', (p) => p.roundRect(-6.4, -3.0, 12.8, 1.0, 0.4), 0.55);
+  ctx.fillStyle = 'rgba(0,0,0,0.12)';
+  ctx.fillRect(2.4, -1.8, 2.6, 4.0);
+  shape(ctx, '#b9bec3', (p) => p.roundRect(-5.2, -4.2, 0.8, 1.4, 0.3), 0.45);
 }
 
 function dynamiteArt(ctx: CanvasRenderingContext2D, x: number, lit: boolean, t: number): void {
@@ -2674,6 +3486,15 @@ const HELD: Record<string, HeldArt> = {
       hailstoneArt(ctx, 0.9, -2.6, 1.2);
     },
   },
+  conker: { grips: [0.4, 1.1], girth: 1.9, draw: (ctx) => conkerArt(ctx, 3.0, false) },
+  harpoon: { grips: [-2.2, -0.2], girth: 1.0, muzzle: [8.6, 0], draw: (ctx) => harpoonArt(ctx, 6) },
+  skimmer: { grips: [0.6, 2.4], girth: 1.4, draw: (ctx) => skimmerArt(ctx, 2.8) },
+  bathtub: { grips: [0.4, 2.0], girth: 1.6, draw: duckArt },
+  plughole: { grips: [0.6, 2.2], girth: 1.4, draw: (ctx) => plugArt(ctx, 2.8) },
+  geyser: { grips: [0.2, 1.6], girth: 1.0, draw: valveArt },
+  mudpie: { grips: [0.6, 2.6], girth: 2.0, draw: (ctx) => mudArt(ctx, 3.0) },
+  boomerang: { grips: [-0.6, 0.2], girth: 1.1, draw: (ctx) => boomerangArt(ctx, 0.2) },
+  marble: { grips: [-0.6, 0.8], girth: 0.5, draw: slingArt },
   millstone: { grips: [0.4, 2.0], girth: 2.2, draw: (ctx) => radioArt(ctx, '#7a6a52', '#e0b23c') },
   teleport: {
     grips: [0.2, 1.8],
@@ -2985,6 +3806,7 @@ const ICON: Record<string, IconArt> = {
   machinegun: { draw: (ctx) => machinegunArt(ctx, 5.2), stretch: [1, 1.15] },
   minigun: { draw: (ctx) => minigunArt(ctx, 3.6), stretch: [1, 1.1] },
   longshot: { draw: (ctx) => longshotArt(ctx, 5), stretch: [1, 1.35] },
+  harpoon: { draw: (ctx) => harpoonArt(ctx, 1.6), stretch: [1, 1.6] },
   spade: { draw: (ctx) => spadeArt(ctx, 1), stretch: [1, 1.4] },
   prod: { draw: (ctx) => prodArt(ctx, 5.4, 1, 2.1) },
   girder: { draw: (ctx) => girderArt(ctx, 3), stretch: [1, 1.2] },
@@ -3082,6 +3904,14 @@ export function projectileSpin(kind: string, angleDeg: number, t: number): numbe
     case 'puffball': return Math.sin(t / 260) * 0.3;
     case 'salt': return t / 150;
     case 'hailstone': return t / 100;
+    case 'conker': return t / 90;
+    case 'conkerhalf': return t / 60;
+    case 'plughole': return t / 120;
+    case 'mudpie': return Math.sin(t / 140) * 0.4;
+    // A boomerang whirls end over end, several turns a second.
+    case 'boomerang': return t / 30;
+    case 'marble': return t / 50;
+    case 'skimmer': return t / 45;
     case 'bit': return t / 70;
     case 'dynamite': return Math.sin(t / 160) * 0.5;
     default: return 0;
@@ -3175,6 +4005,33 @@ export function drawProjectileBody(ctx: CanvasRenderingContext2D, kind: string, 
       break;
     case 'hailstone':
       hailstoneArt(ctx, 0, 0, 2.2);
+      break;
+    case 'conker':
+      conkerArt(ctx, 0, false);
+      break;
+    case 'conkerhalf':
+      conkerArt(ctx, 0, true);
+      break;
+    case 'plughole':
+      plugArt(ctx, 0);
+      break;
+    case 'geyser':
+      ventArt(ctx, t);
+      break;
+    case 'mudpie':
+      mudArt(ctx, 0);
+      break;
+    case 'boomerang':
+      boomerangArt(ctx, -1.8);
+      break;
+    case 'marble':
+      marbleArt(ctx, 0, 0, 1.6);
+      break;
+    case 'skimmer':
+      skimmerArt(ctx, 0);
+      break;
+    case 'bathtub':
+      bathArt(ctx);
       break;
     case 'bit':
       shape(ctx, '#5a3a24', (p) => {

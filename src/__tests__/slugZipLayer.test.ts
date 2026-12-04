@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { cableAt, cableLength, cableSlope, chainAlong, kickChain, stepChain } from '../components/slugs/slugZipLayer';
 import type { Chain } from '../components/slugs/slugZipLayer';
-import { H, ONE, W, zipPoint } from '../slugsGameLogic';
+import { FIELD_W, H, ONE, zipPoint } from '../slugsGameLogic';
 import type { Zip } from '../slugsGameLogic';
+
+const W = FIELD_W.regular;
 
 const zip = (over: Partial<Zip> = {}): Zip => ({ id: 0, ax: 690, ay: 376, bx: 1014, by: 376, sag: 12, cut: -1, down: 0, left: -50, ...over });
 const empty = () => new Uint8Array(W * H);

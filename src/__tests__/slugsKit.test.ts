@@ -1,8 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
-  HAIL_GAP, HAIL_STONES, HAIL_STRAY, H, KEY, ONE, PUFF_REACH, SALT_LOSS, SALT_REACH, SLUG_HALF_H, W, WEAPON,
+  FIELD_W,
+  HAIL_GAP, HAIL_STONES, HAIL_STRAY, H, KEY, ONE, PUFF_REACH, SALT_LOSS, SALT_REACH, SLUG_HALF_H, WEAPON,
   advance, cloneState, explode, newGame, newPlan, px, type Act, type Proj, type SlugEvent, type SlugsState, type WeaponId,
 } from '../slugsGameLogic';
+
+const W = FIELD_W.regular;
 
 // jsdom has no 2D canvas for the weapon icons the module draws on load.
 vi.mock('../components/slugs/menuArt', async (actual) => ({

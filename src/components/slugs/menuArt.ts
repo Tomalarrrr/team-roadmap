@@ -3,46 +3,49 @@
 // with the battlefield's own painters and palettes, so the menus show the game
 // rather than describe it.
 
-import { H, W, WATER_START } from '../../slugsGameLogic';
+import { H, WATER_START, widthOf } from '../../slugsGameLogic';
 import type { WeaponId } from '../../slugsGameLogic';
 import { STEEL_BODY, drawSlug, drawWeaponIcon } from './slugArt';
 import { THEMES } from './slugThemes';
 import type { ThemeId } from './slugThemes';
 
-/** The thumbnail's size in CSS px: the battlefield's own proportions, 1920 by 696, at a twelfth. */
-export const THUMB_W = 160;
-export const THUMB_H = 58;
+/** The thumbnail's height in CSS px: the battlefield's 696 at a twelfth. Its width follows the field's. */
+const THUMB_H = 58;
+const thumbWidth = (mask: Uint8Array) => Math.round((widthOf(mask) * THUMB_H) / H);
+
+/** A land mask shrunk to thumbnail px: the share of land under each, and where it is mostly steel. */
+export interface MapCover {
+  tw: number;
+  th: number;
+  /** World px to a thumbnail px. */
+  step: number;
+  cover: Float32Array;
+  steel: Uint8Array;
+}
 
 /**
- * The land as a silhouette over the theme's sky, with its crust on top and the
- * starting water over the foot. Each thumbnail pixel is the share of land under
- * it, so the edge is smooth at any scale rather than a staircase of samples.
+ * Each thumbnail pixel is the share of land under it, so the edge is smooth at
+ * any scale rather than a staircase of samples. Kept apart from the painting:
+ * a mask is a megabyte or two and this is a few kilobytes, so a menu of every
+ * map holds these and drops the masks.
  */
-export function paintMapThumb(canvas: HTMLCanvasElement, mask: Uint8Array, theme: ThemeId): void {
-  const t = THEMES[theme];
+export function mapCover(mask: Uint8Array): MapCover {
   const scale = Math.min(3, Math.ceil(window.devicePixelRatio));
-  const tw = THUMB_W * scale;
+  const W = widthOf(mask);
+  const tw = thumbWidth(mask) * scale;
   const th = THUMB_H * scale;
-  canvas.width = tw;
-  canvas.height = th;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('The map picture needs a 2D canvas');
-
-  const sky = ctx.createLinearGradient(0, 0, 0, th);
-  sky.addColorStop(0, t.skyTop);
-  sky.addColorStop(1, t.skyBottom);
-  ctx.fillStyle = sky;
-  ctx.fillRect(0, 0, tw, th);
-
-  const step = W / tw;
+  const step = H / th;
+  // The width is rounded to whole px, so across the field the step is not quite
+  // the one down it; using that one leaves the last column of a 1280 field empty.
+  const across = W / tw;
   const cover = new Float32Array(tw * th);
   const steel = new Uint8Array(tw * th);
   for (let ty = 0; ty < th; ty++) {
     const y0 = Math.floor(ty * step);
     const y1 = Math.min(H, Math.floor((ty + 1) * step));
     for (let tx = 0; tx < tw; tx++) {
-      const x0 = Math.floor(tx * step);
-      const x1 = Math.min(W, Math.floor((tx + 1) * step));
+      const x0 = Math.floor(tx * across);
+      const x1 = Math.floor((tx + 1) * across);
       let land = 0;
       let metal = 0;
       for (let y = y0; y < y1; y++) {
@@ -57,6 +60,25 @@ export function paintMapThumb(canvas: HTMLCanvasElement, mask: Uint8Array, theme
       steel[i] = metal * 2 > land ? 1 : 0;
     }
   }
+  return { tw, th, step, cover, steel };
+}
+
+/**
+ * The land as a silhouette over the theme's sky, with its crust on top and the
+ * starting water over the foot.
+ */
+export function paintMapThumb(canvas: HTMLCanvasElement, { tw, th, step, cover, steel }: MapCover, theme: ThemeId): void {
+  const t = THEMES[theme];
+  canvas.width = tw;
+  canvas.height = th;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('The map picture needs a 2D canvas');
+
+  const sky = ctx.createLinearGradient(0, 0, 0, th);
+  sky.addColorStop(0, t.skyTop);
+  sky.addColorStop(1, t.skyBottom);
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, tw, th);
 
   const land = document.createElement('canvas');
   land.width = tw;
@@ -120,13 +142,20 @@ export const iconOf = (w: WeaponId): string => picture(`weapon ${w}`, ICON_PX, (
 /** CSS px of a team's slug portrait. */
 export const PORTRAIT_PX = 24;
 
-/** A slug standing, facing right, wearing the team's band, sized to sit inside a round disc. */
-export const portraitOf = (band: string): string =>
-  picture(`slug ${band}`, PORTRAIT_PX, (ctx) => {
+/** A slug standing, facing right, wearing the team's band and its hat where the team has one, sized to sit inside a round disc. */
+export const portraitOf = (band: string, hat?: string): string =>
+  picture(`slug ${band} ${hat}`, PORTRAIT_PX, (ctx) => {
     // Idle, the drawing spans x -10 to 6.25 and y -13 to 8.25 (measured from its pixels): a box whose
     // diagonal is 26.8, so at 0.84 its corners clear the disc's 24 px and the eyes are not clipped.
     ctx.translate(PORTRAIT_PX / 2, PORTRAIT_PX / 2);
-    ctx.scale(0.84, 0.84);
-    ctx.translate(1.875, 2.375);
-    drawSlug(ctx, { facing: 1, aim: 0, t: 0, anim: 'idle', crawl: 0, band });
+    if (hat) {
+      // The tallest hats stand 3 px over the eyes and the widest reach as far back as the tail: drawn
+      // smaller and lower, so neither is cut by the disc.
+      ctx.scale(0.74, 0.74);
+      ctx.translate(2.2, 4.4);
+    } else {
+      ctx.scale(0.84, 0.84);
+      ctx.translate(1.875, 2.375);
+    }
+    drawSlug(ctx, { facing: 1, aim: 0, t: 0, anim: 'idle', crawl: 0, band, hat });
   });

@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { blastRecipe, blastStyle, groundTilt, leanedPicture, paintFxAtlas } from '../components/slugs/slugFx';
-import { H, ONE, W, WEAPON } from '../slugsGameLogic';
+import { FIELD_W, H, ONE, WEAPON } from '../slugsGameLogic';
+
+const W = FIELD_W.regular;
 
 describe('blastStyle', () => {
   it('takes the source when the screen saw what went off', () => {

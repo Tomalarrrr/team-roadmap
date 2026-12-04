@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { H, KEY, ONE, SLUG_HALF_H, W, WEAPON, WEAPONS, advance, cloneState, explode, newGame, px, type Act, type SlugEvent, type SlugsState, type WeaponId } from '../slugsGameLogic';
+import { FIELD_W, H, KEY, ONE, SLUG_HALF_H, WEAPON, WEAPONS, advance, cloneState, explode, newGame, px, type Act, type SlugEvent, type SlugsState, type WeaponId } from '../slugsGameLogic';
+
+const W = FIELD_W.regular;
 
 const FLOOR = 400;
 const BARREL_TOP = FLOOR - 16;

@@ -22,13 +22,14 @@
 // under h/ (see slugsApi) and each write carries only the newest.
 
 import { advance, DEFAULT_OPTIONS, newGame, TICK_MS, WEAPONS } from '../../slugsGameLogic';
-import type { Act, Control, Input, SlugEvent, SlugsOptions, SlugsState, TeamSetup } from '../../slugsGameLogic';
+import type { Act, Control, FieldSize, Input, SlugEvent, SlugsOptions, SlugsState, TeamSetup } from '../../slugsGameLogic';
 import { chunkKey, chunksIn, teamSeats } from '../../api/slugsApi';
 import type { Seat, SeatWrite, SlugsMatch, SlugsRoom, SlugsSeatState } from '../../api/slugsApi';
 import { BEAT_LIVE_MS, orderTick } from '../swarm/swarmSync';
 import { MAP_DESIGN_IDS, MAP_DESIGNS } from '../../slugsMaps';
 import type { MapDesignId } from '../../slugsMaps';
 import { THEME_IDS } from './slugThemes';
+import { computerTeamNames } from './teamNames';
 import type { ThemeId } from './slugThemes';
 
 // --- Settings ---
@@ -61,7 +62,14 @@ export const KNOBS = {
   placing: [0, 1],
   map: [RANDOM_MAP, ...MAP_DESIGN_IDS.map((_, i) => i)],
   crates: [0, 1],
-  sizes: [0, 1, 2, 3],
+  sizes: [0, 1, 2, 3, 4, 5, 6],
+  field: [0, 1, 2],
+  gravity: [50, 100, 150],
+  blast: [75, 100, 150],
+  falls: [0, 100, 200],
+  ammo: [0, 1],
+  fixtures: [0, 1, 2],
+  outfits: [0, 1, 2, 3],
 } as const satisfies Record<string, readonly number[]>;
 
 export type Knob = keyof typeof KNOBS;
@@ -69,7 +77,11 @@ export type Settings = Record<Knob, number>;
 
 const WEAPON_SETS: readonly SlugsOptions['weapons'][] = ['classic', 'all'];
 const PLACINGS: readonly SlugsOptions['placing'][] = ['auto', 'players'];
-const SIZES: readonly SlugsOptions['sizes'][] = ['same', 'mixed', 'small', 'large'];
+const SIZES: readonly SlugsOptions['sizes'][] = ['same', 'mixed', 'small', 'large', 'tiny', 'huge', 'wild'];
+const FIELDS: readonly FieldSize[] = ['small', 'regular', 'large'];
+const AMMOS: readonly SlugsOptions['ammo'][] = ['stocked', 'endless'];
+const FIXTURES: readonly SlugsOptions['fixtures'][] = ['none', 'some', 'lots'];
+const OUTFITS: readonly SlugsOptions['outfits'][] = ['team', 'mixed', 'ground', 'none'];
 
 /**
  * What a room's empty `set` stands for. A room made now does not start from
@@ -92,6 +104,15 @@ export const DEFAULT_SETTINGS: Settings = {
   // Rooms from before crates had none. A room with them on says so, and a client without crates refuses it.
   crates: 0,
   sizes: SIZES.indexOf(DEFAULT_OPTIONS.sizes),
+  field: FIELDS.indexOf(DEFAULT_OPTIONS.field),
+  gravity: DEFAULT_OPTIONS.gravity,
+  blast: DEFAULT_OPTIONS.blast,
+  falls: DEFAULT_OPTIONS.falls,
+  ammo: AMMOS.indexOf(DEFAULT_OPTIONS.ammo),
+  // Rooms from before fixtures had none: the same seed dresses no land for them.
+  fixtures: FIXTURES.indexOf(DEFAULT_OPTIONS.fixtures),
+  // Rooms from before outfits had a hat a team, and still read that way.
+  outfits: OUTFITS.indexOf(DEFAULT_OPTIONS.outfits),
 };
 
 /** `key=value;...` for the settings that differ from the default, which is the shape the rules hold `m/set` to. */
@@ -180,6 +201,13 @@ export function optionsOf(settings: Settings, seed: number): SlugsOptions {
     map: mapOf(settings, seed),
     crates: settings.crates === 1,
     sizes: SIZES[settings.sizes],
+    field: FIELDS[settings.field],
+    gravity: settings.gravity,
+    blast: settings.blast,
+    falls: settings.falls,
+    ammo: AMMOS[settings.ammo],
+    fixtures: FIXTURES[settings.fixtures],
+    outfits: OUTFITS[settings.outfits],
   };
 }
 
@@ -187,7 +215,7 @@ export const themeOf = (settings: Settings, seed: number): ThemeId =>
   settings.ground === MAP_GROUND ? MAP_DESIGNS[mapOf(settings, seed)].theme : THEME_IDS[settings.ground];
 
 /** The options a room's knobs can carry; the rest are the rules' own online. */
-type KnobOptions = Pick<SlugsOptions, 'turnSeconds' | 'startHp' | 'windScale' | 'mines' | 'barrels' | 'weapons' | 'roundMinutes' | 'placing' | 'crates' | 'sizes'>;
+type KnobOptions = Pick<SlugsOptions, 'turnSeconds' | 'startHp' | 'windScale' | 'mines' | 'barrels' | 'weapons' | 'roundMinutes' | 'placing' | 'crates' | 'sizes' | 'field' | 'gravity' | 'blast' | 'falls' | 'ammo' | 'fixtures' | 'outfits'>;
 
 /**
  * A match setup in the local setup screen's terms. A room a person makes
@@ -219,6 +247,13 @@ export function settingsOf(choices: MatchChoices): Settings {
     map: choices.map === 'random' ? RANDOM_MAP : MAP_DESIGN_IDS.indexOf(choices.map),
     crates: o.crates ? 1 : 0,
     sizes: SIZES.indexOf(o.sizes),
+    field: FIELDS.indexOf(o.field),
+    gravity: o.gravity,
+    blast: o.blast,
+    falls: o.falls,
+    ammo: AMMOS.indexOf(o.ammo),
+    fixtures: FIXTURES.indexOf(o.fixtures),
+    outfits: OUTFITS.indexOf(o.outfits),
   };
   const settings = { ...DEFAULT_SETTINGS };
   for (const knob of Object.keys(KNOBS) as Knob[]) {
@@ -246,20 +281,25 @@ export function choicesOf(settings: Settings): MatchChoices {
       placing: PLACINGS[settings.placing],
       crates: settings.crates === 1,
       sizes: SIZES[settings.sizes],
+      field: FIELDS[settings.field],
+      gravity: settings.gravity,
+      blast: settings.blast,
+      falls: settings.falls,
+      ammo: AMMOS[settings.ammo],
+      fixtures: FIXTURES[settings.fixtures],
+      outfits: OUTFITS[settings.outfits],
     },
   };
 }
 
-/** The teams of a match, in seat order, as the rules are given them. */
-export function setupsOf(match: Pick<SlugsMatch, 'players' | 'cpu'>, level: number): TeamSetup[] {
+/** The teams of a match, in seat order, as the rules are given them. A computer's team is named from the game's seed. */
+export function setupsOf(match: Pick<SlugsMatch, 'players' | 'cpu' | 'seed'>, level: number): TeamSetup[] {
   const seats = teamSeats(match);
-  const computers = seats.filter((seat) => !match.players[seat]).length;
-  let nth = 0;
-  return seats.map((seat) => {
+  const dealt = computerTeamNames(match.seed, seats.length);
+  return seats.map((seat, i) => {
     const player = match.players[seat];
     if (player) return { name: player.name.trim() || `Player ${seat.toUpperCase()}`, control: 'human' };
-    nth++;
-    return { name: computers > 1 ? `Computer ${nth}` : 'Computer', control: level as Control };
+    return { name: dealt[i], control: level as Control };
   });
 }
 
@@ -279,11 +319,16 @@ export interface Entry {
 
 const KEY_CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_-';
 const KEYS_MASK = KEY_CHARS.length - 1;
+/**
+ * A weapon's place in WEAPONS, one character. The first 36 are the base-36 digits they were before the
+ * list outgrew them, so an input written then reads the same; capitals carry it on to 62.
+ */
+const WEAPON_CHARS = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
 /** Three base-36 digits, for a target's x and y. */
 const COORD_MOST = 36 ** 3 - 1;
 
 /** The same shape the database rules hold `in`, `prev` and each chunk to (see database.rules.json). */
-export const INPUT_SHAPE = /^([0-9a-z]{1,5}(K[0-9A-Za-z_-]|[JFRHBSX]|W[0-9a-z]|U[0-9a-z]|G[0-9a-z]|T[0-9a-z]{6}))*$/;
+export const INPUT_SHAPE = /^([0-9a-z]{1,5}(K[0-9A-Za-z_-]|[JFRHBSX]|W[0-9a-zA-Z]|U[0-9a-z]|G[0-9a-z]|T[0-9a-z]{6}))*$/;
 
 /** Most characters the rules let a seat's `in`, `prev` or a chunk hold. */
 export const IN_MOST = 4096;
@@ -327,8 +372,8 @@ function actText(act: Act): string {
       return 'X';
     case 'weapon': {
       const i = WEAPONS.indexOf(act.w);
-      if (i < 0 || i >= 36) throw new Error(`weapon ${act.w} has no letter`);
-      return `W${b36(i)}`;
+      if (i < 0 || i >= WEAPON_CHARS.length) throw new Error(`weapon ${act.w} has no letter`);
+      return `W${WEAPON_CHARS[i]}`;
     }
     case 'fuse':
       return `U${b36(clampInt(act.n, 35))}`;
@@ -366,7 +411,7 @@ export const encodeInputs = (entries: readonly Entry[]): string => encodeFrom(en
  * over a whole game's joined chunks overflows the stack at a few million
  * characters, which anyone can write, so the joined text is read an entry at a time.
  */
-const ENTRY = /([0-9a-z]{1,5})(K[0-9A-Za-z_-]|[JFRHBSX]|W[0-9a-z]|U[0-9a-z]|G[0-9a-z]|T[0-9a-z]{6})/y;
+const ENTRY = /([0-9a-z]{1,5})(K[0-9A-Za-z_-]|[JFRHBSX]|W[0-9a-zA-Z]|U[0-9a-z]|G[0-9a-z]|T[0-9a-z]{6})/y;
 
 /** The entries `text` stands for, or null when it is not inputs. Anyone can write a seat, so this is read with care. */
 export function parseInputs(text: string): Entry[] | null {
@@ -393,11 +438,14 @@ export function parseInputs(text: string): Entry[] | null {
       entries.push({ tick, act: { t: 'target', x: parseInt(body.slice(1, 4), 36), y: parseInt(body.slice(4, 7), 36) } });
       continue;
     }
-    const n = parseInt(body[1], 36);
     if (kind === 'W') {
-      if (n >= WEAPONS.length) return null;
-      entries.push({ tick, act: { t: 'weapon', w: WEAPONS[n] } });
-    } else if (kind === 'U') {
+      const w = WEAPON_CHARS.indexOf(body[1]);
+      if (w >= WEAPONS.length) return null;
+      entries.push({ tick, act: { t: 'weapon', w: WEAPONS[w] } });
+      continue;
+    }
+    const n = parseInt(body[1], 36);
+    if (kind === 'U') {
       entries.push({ tick, act: { t: 'fuse', n } });
     } else {
       entries.push({ tick, act: { t: 'girder', rot: n } });

@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
-import { H, ONE, SLUG_HALF_H, W, WATER_START, advance, buildTerrain, cloneState, newGame, px, type SlugsState } from '../slugsGameLogic';
+import { FIELD_W, H, ONE, SLUG_HALF_H, WATER_START, advance, buildTerrain, cloneState, newGame, px, type SlugsState } from '../slugsGameLogic';
 import { buildMap, MAP_DESIGN_IDS, type MapDesignId } from '../slugsMaps';
+
+const W = FIELD_W.regular;
 
 // Each design takes about 60 ms to build, so the per-seed checks share these lands.
 const SEEDS = Array.from({ length: 12 }, (_, i) => i + 1);
@@ -138,6 +140,60 @@ const crater = (t: Uint8Array) => {
   for (let x = at; x < at + 160; x++) right = Math.max(right, top(t, x));
   // A crater has the summit on one rim and the bowl on one side of it, so the deeper side counts.
   return Math.max(left, right) - peak;
+};
+/** Girder pixels in rows y0..y1. */
+const girder = (t: Uint8Array, y0 = 0, y1 = WATER_START) => {
+  let n = 0;
+  for (let i = y0 * W; i < y1 * W; i++) if (t[i] === 2) n++;
+  return n;
+};
+const air = (t: Uint8Array, y0: number, y1: number) => {
+  let n = 0;
+  for (let i = y0 * W; i < y1 * W; i++) if (!t[i]) n++;
+  return n;
+};
+/** Heights of the flat stretches (20+ px) of the skyline in a..b, one per level 40+ px apart, highest first. */
+const levels = (t: Uint8Array, a: number, b: number) => {
+  const out: number[] = [];
+  let run = 0;
+  let prev = -1;
+  for (let x = a; x < b; x++) {
+    const y = top(t, x);
+    run = y === prev ? run + 1 : 0;
+    prev = y;
+    if (run === 20 && y < WATER_START && out.every((o) => Math.abs(o - y) >= 40)) out.push(y);
+  }
+  return out.sort((p, q) => p - q);
+};
+/** Most levels in a row, each one ziggurat tier (56-72 px) below the last. */
+const tiers = (t: Uint8Array, a: number, b: number) => {
+  const l = levels(t, a, b);
+  let best = 1;
+  let cur = 1;
+  for (let i = 1; i < l.length; i++) {
+    cur = l[i] - l[i - 1] >= 56 && l[i] - l[i - 1] <= 72 ? cur + 1 : 1;
+    best = Math.max(best, cur);
+  }
+  return best;
+};
+/** Most thin bars (6-30 px) in a row along row y, 45-85 px apart, each under land 120+ px above it. */
+const ribs = (t: Uint8Array, y: number) => {
+  const at: number[] = [];
+  let len = 0;
+  for (let x = 0; x <= W; x++) {
+    if (x < W && solid(t, x, y)) len++;
+    else {
+      if (len >= 6 && len <= 30 && top(t, x - (len >> 1)) <= y - 120) at.push(x - len);
+      len = 0;
+    }
+  }
+  let best = at.length ? 1 : 0;
+  let cur = 1;
+  for (let i = 1; i < at.length; i++) {
+    cur = at[i] - at[i - 1] >= 45 && at[i] - at[i - 1] <= 85 ? cur + 1 : 1;
+    best = Math.max(best, cur);
+  }
+  return best;
 };
 /**
  * Air pockets above the water that reach none of: the top row, a side, the
@@ -277,9 +333,44 @@ const SIGNATURE: Record<Exclude<MapDesignId, 'classic'>, (t: Uint8Array) => bool
   spires: (t) => runs(t, WATER_START - 12).length >= 7 && highest(t, 0, W) <= 240,
   arch: (t) => span(t) >= 200 && Math.min(cover(t, 400, 0, W / 6), cover(t, 400, (5 * W) / 6, W)) >= 0.82,
   toadstools: (t) => overhangs(t) >= 600,
-  wreck: (t) => t.filter((v) => v === 2).length >= 20000,
+  wreck: (t) => girder(t) >= 20000 && girder(t, 0, 330) < 6000,
   volcano: (t) => highest(t, W / 3, (2 * W) / 3) <= 200 && crater(t) >= 60 && innerAir(t) >= 8000,
   archipelago: (t) => runs(t, WATER_START - 12).length >= 8 && Math.max(...runs(t, WATER_START - 12)) <= 200 && highest(t, 0, W) >= 260,
+  cheese: (t) => {
+    const ends = [highest(t, 0, W / 5), highest(t, (4 * W) / 5, W)];
+    return Math.min(...ends) <= 260 && Math.max(...ends) >= 470;
+  },
+  tree: (t) =>
+    girder(t) === 0 &&
+    highest(t, W / 3, (2 * W) / 3) <= 110 &&
+    runs(t, WATER_START - 12).length >= 5 &&
+    cover(t, 250, 0, W / 8) === 0 &&
+    cover(t, 250, (7 * W) / 8, W) === 0,
+  rooftops: (t) => {
+    const blocks = runs(t, WATER_START - 12);
+    return blocks.length >= 5 && Math.min(...blocks) >= 100 && girder(t) >= 1000 && girder(t) < 20000 && highest(t, 0, W) <= 230;
+  },
+  ziggurat: (t) => tiers(t, W / 4, (3 * W) / 4) >= 4 && runs(t, WATER_START - 12).length <= 3 && girder(t) === 0,
+  letters: (t) => cover(t, 560, 0, W) === 0 && cover(t, WATER_START - 12, 0, W) >= 0.6 && highest(t, 0, W) <= 200,
+  bowl: (t) =>
+    Math.max(highest(t, 0, W / 8), highest(t, (7 * W) / 8, W)) <= 200 &&
+    highest(t, (3 * W) / 10, (7 * W) / 10) >= 360 &&
+    cover(t, 605, 0, W) >= 0.97,
+  siege: (t) =>
+    Math.max(highest(t, 0, W / 3), highest(t, (2 * W) / 3, W)) <= 200 &&
+    highest(t, (45 * W) / 100, (55 * W) / 100) <= 380 &&
+    cover(t, 240, 0, W) < 0.6 &&
+    cover(t, 610, 0, W) >= 0.95 &&
+    mirror(t) < 0.9,
+  gears: (t) => girder(t) >= 20000 && girder(t, 0, 330) >= 6000,
+  skeleton: (t) => Math.max(ribs(t, 440), ribs(t, 480)) >= 4 && girder(t) === 0,
+  antfarm: (t) => cover(t, 240, 0, W) >= 0.85 && air(t, 260, 560) >= 60000,
+  pirates: (t) =>
+    runs(t, WATER_START + 6).filter((r) => r >= 400).length >= 2 &&
+    highest(t, 0, W) <= 130 &&
+    girder(t) > 0 &&
+    girder(t) < 20000 &&
+    cover(t, 300, 0, W) < 0.5,
 };
 
 const START_SEEDS = 16;
@@ -410,9 +501,12 @@ describe('slugs map designs', () => {
   });
 
   it('designs with an exclusive signature are not matched by any other design', () => {
-    const exclusive = ['cavern', 'sky', 'forts', 'canyon', 'wreck', 'archipelago'] as const;
+    const exclusive = [
+      'cavern', 'sky', 'forts', 'canyon', 'wreck', 'archipelago', 'cheese', 'tree', 'rooftops', 'ziggurat',
+      'letters', 'bowl', 'siege', 'gears', 'skeleton', 'antfarm', 'pirates',
+    ] as const;
     for (const id of exclusive)
       for (const other of MAP_DESIGN_IDS)
         if (other !== id) expect(SIGNATURE[id](land(other, 1)), `${id} on ${other}`).toBe(false);
-  });
+  }, 60000);
 });

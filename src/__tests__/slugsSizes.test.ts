@@ -1,9 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
-  BUILD, DEFAULT_OPTIONS, H, KEY, ONE, SLUG_HALF_H, W, advance, buildHp, cloneState, explode, newGame, px, shotEnd,
+  FIELD_W,
+  BUILD, DEFAULT_OPTIONS, H, KEY, ONE, SLUG_HALF_H, advance, buildHp, cloneState, explode, newGame, px, shotEnd,
   type Build, type SlugsOptions, type SlugsState,
 } from '../slugsGameLogic';
 import { choicesOf, decodeSettings, DEFAULT_SETTINGS, encodeSettings, optionsOf, settingsOf } from '../components/slugs/slugsSync';
+
+const W = FIELD_W.regular;
 
 // jsdom has no 2D canvas for the weapon icons the module draws on load.
 vi.mock('../components/slugs/menuArt', async (actual) => ({
@@ -169,6 +172,76 @@ describe('what a size changes', () => {
   });
 });
 
+describe('tiny and huge', () => {
+  const ALL: readonly Build[] = ['tiny', 'small', 'regular', 'large', 'huge'];
+  const builds = (s: SlugsState, team: number) => s.teams[team].slugs.map((id) => s.slugs[id].build);
+
+  it('wild deals every size, the extremes first, the same to each team, and regular to a team of one', () => {
+    const five = game('wild', 5);
+    expect([builds(five, 0), builds(five, 1)]).toEqual([0, 1].map(() => ['tiny', 'huge', 'small', 'large', 'regular']));
+    expect(builds(game('wild', 7), 1)).toEqual(['tiny', 'huge', 'small', 'large', 'regular', 'tiny', 'huge']);
+    expect(builds(game('wild', 1), 0)).toEqual(['regular']);
+    expect(builds(game('tiny', 2), 0)).toEqual(['tiny', 'tiny']);
+    expect(builds(game('huge', 2), 1)).toEqual(['huge', 'huge']);
+  });
+
+  it('health 50 and 180 of every 100', () => {
+    expect(ALL.map((b) => buildHp(100, b))).toEqual([50, 80, 100, 130, 180]);
+    expect(ALL.map((b) => buildHp(150, b))).toEqual([75, 120, 150, 195, 270]);
+  });
+
+  it('walks, jumps and is thrown in size order', () => {
+    const measure = (b: Build) => {
+      const walk = world(b);
+      for (let i = 0; i < 100; i++) advance(walk, { keys: KEY.right });
+      const jump = world(b);
+      advance(jump, { keys: 0, act: { t: 'jump' } });
+      let top = FLOOR;
+      for (let i = 0; i < 200 && jump.slugs[0].mode !== 'stand'; i++) {
+        advance(jump, { keys: 0 });
+        top = Math.min(top, px(jump.slugs[0].y) + SLUG_HALF_H);
+      }
+      const blast = world(b);
+      explode(blast, 898, FLOOR + 10, 50, 48, 0);
+      return { walked: px(walk.slugs[0].x) - 300, high: FLOOR - top, thrown: blast.slugs[1].vx };
+    };
+    const [tiny, small, regular, large, huge] = ALL.map(measure);
+    expect(tiny.walked / regular.walked).toBeCloseTo(1.75, 1);
+    expect(huge.walked / regular.walked).toBeCloseTo(0.55, 1);
+    expect([tiny.high, small.high, regular.high, large.high]).toEqual([...[tiny.high, small.high, regular.high, large.high]].sort((x, y) => y - x));
+    expect(large.high).toBeGreaterThan(huge.high);
+    expect(huge.high).toBeGreaterThan(8);
+    expect(tiny.thrown / regular.thrown).toBeCloseTo(1.6, 2);
+    expect(huge.thrown / regular.thrown).toBeCloseTo(0.5, 2);
+    expect(small.thrown).toBeGreaterThan(regular.thrown);
+  });
+
+  it('a shot meets a tiny slug and a huge one over their own heights', () => {
+    // The target hangs in the air, clear of the floor, so every row of its body can be shot at.
+    const rows = (b: Build) => {
+      let n = 0;
+      for (let y = FLOOR - 150; y < FLOOR - 50; y++) {
+        const s = world(b);
+        s.slugs[1].y = (FLOOR - 100) * ONE;
+        Object.assign(s.slugs[0], { build: 'regular', y: y * ONE });
+        if (shotEnd(s, s.slugs[0], 0, 640).stop === 'hit') n++;
+      }
+      return n;
+    };
+    const [tiny, regular, huge] = (['tiny', 'regular', 'huge'] as const).map(rows);
+    expect([regular - tiny, huge - regular]).toEqual([2 * (BUILD.regular.halfH - BUILD.tiny.halfH), 2 * (BUILD.huge.halfH - BUILD.regular.halfH)]);
+  });
+
+  it('both get through a cave a regular slug fits', () => {
+    for (const b of ['tiny', 'huge'] as const) {
+      const s = world(b);
+      for (let y = FLOOR - 60; y < FLOOR - SLUG_HALF_H * 2 - 2; y++) s.terrain.fill(1, y * W + 330, y * W + 380);
+      for (let i = 0; i < 900 && px(s.slugs[0].x) < 400; i++) advance(s, { keys: KEY.right });
+      expect(px(s.slugs[0].x), b).toBeGreaterThanOrEqual(400);
+    }
+  });
+});
+
 describe('sizes on screen and in a room', () => {
   it('a team’s bar is full at its own starting total', () => {
     const s = game('mixed', 2);
@@ -180,7 +253,7 @@ describe('sizes on screen and in a room', () => {
   });
 
   it('a room keeps the setting, and one from before it is regular', () => {
-    for (const [n, sizes] of (['same', 'mixed', 'small', 'large'] as const).entries()) {
+    for (const [n, sizes] of (['same', 'mixed', 'small', 'large', 'tiny', 'huge', 'wild'] as const).entries()) {
       const settings = settingsOf({ ...choicesOf(DEFAULT_SETTINGS), options: { ...choicesOf(DEFAULT_SETTINGS).options, sizes } });
       expect(settings.sizes).toBe(n);
       const read = decodeSettings(encodeSettings(settings))!;
@@ -188,7 +261,7 @@ describe('sizes on screen and in a room', () => {
       expect(optionsOf(read, 7).sizes).toBe(sizes);
     }
     expect(optionsOf(decodeSettings('')!, 7).sizes).toBe('same');
-    expect(decodeSettings('sizes=4')).toBeNull();
+    expect(decodeSettings('sizes=7')).toBeNull();
   });
 
   it('every size’s numbers are what the setup screen says they are', () => {

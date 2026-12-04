@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { H, KEY, ONE, SLUG_HALF_H, SLUG_HALF_W, W, advance, cloneState, newGame, placeSpot, px, type SlugsState } from '../slugsGameLogic';
+import { FIELD_W, H, KEY, ONE, SLUG_HALF_H, SLUG_HALF_W, advance, cloneState, newGame, placeSpot, px, type SlugsState } from '../slugsGameLogic';
 import { MAP_DESIGN_IDS } from '../slugsMaps';
+
+const W = FIELD_W.regular;
 
 const FLOOR = 400;
 const people = [{ name: 'A', control: 'human' as const }, { name: 'B', control: 'human' as const }];

@@ -240,19 +240,9 @@ select.input {
 .fold:hover { color: var(--text-primary); }
 .textBtn:disabled { color: var(--text-muted); cursor: default; text-decoration: none; }
 
-/* The list and its blurb on the left; the ground itself on the right, as the next match will have it. */
-.mapPick {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: start;
-  gap: 12px;
-  width: 100%;
-}
-
-.mapThumb {
-  display: block;
-  border-radius: var(--radius-sm);
-  box-shadow: 0 0 0 1px rgba(var(--shadow-rgb), 0.08);
+.teamActions {
+  display: flex;
+  gap: 16px;
 }
 
 .setupFoot {

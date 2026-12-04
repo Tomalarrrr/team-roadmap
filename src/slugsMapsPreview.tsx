@@ -1,12 +1,13 @@
 // Local dev sheet for the Slugs map designs (scratch, not shipped): every
 // design for a few seeds, painted with the real art over a water band, at
 // overview scale and a 1:1 crop, with build times. Open /slugs-maps.html under
-// `npm run dev`; ?design=cavern&seed=5 narrows it.
+// `npm run dev`; ?design=cavern&seed=5 narrows it, ?field=small|large picks the width
+// and ?theme= paints every design in one ground.
 import './index.css';
-import { H, W, WATER_START } from './slugsGameLogic';
+import { FIELD_W, H, WATER_START, type FieldSize } from './slugsGameLogic';
 import { buildMap, MAP_DESIGN_IDS, MAP_DESIGNS, type MapDesignId } from './slugsMaps';
 import { paintBackground, paintTerrain } from './components/slugs/slugArt';
-import { THEMES } from './components/slugs/slugThemes';
+import { THEMES, type ThemeId } from './components/slugs/slugThemes';
 
 const root = document.getElementById('root')!;
 root.style.cssText = 'padding:16px;font:13px system-ui,sans-serif;color:#222;background:#f3f1ec;min-height:100vh';
@@ -17,11 +18,13 @@ const firstSeed = Number(params.get('seed') ?? 1);
 const seedsEach = Number(params.get('n') ?? 3);
 const cropX = params.get('x');
 const withCrop = params.get('crop') !== '0';
+const W = FIELD_W[(params.get('field') ?? 'regular') as FieldSize];
+const forced = params.get('theme') as ThemeId | null;
 
 function view(design: MapDesignId, seed: number): HTMLElement {
-  const theme = MAP_DESIGNS[design].theme;
+  const theme = forced && forced in THEMES ? forced : MAP_DESIGNS[design].theme;
   const t0 = performance.now();
-  const mask = buildMap(design, seed);
+  const mask = buildMap(design, seed, W);
   const buildMs = performance.now() - t0;
   const land = paintTerrain(mask, W, H, theme, seed);
 
@@ -29,9 +32,9 @@ function view(design: MapDesignId, seed: number): HTMLElement {
   wrap.style.cssText = 'margin:0 0 22px';
   const title = document.createElement('h3');
   title.style.cssText = 'font-size:14px;margin:0 0 6px';
-  title.textContent = `${MAP_DESIGNS[design].name}, seed ${seed}: built in ${buildMs.toFixed(1)} ms`;
+  title.textContent = `${MAP_DESIGNS[design].name}, seed ${seed}, ${W} px: built in ${buildMs.toFixed(1)} ms`;
 
-  const viewW = 960;
+  const viewW = Math.round(W / 2);
   const viewH = 348;
   const layers = paintBackground(theme, viewW, viewH);
   const big = document.createElement('canvas');

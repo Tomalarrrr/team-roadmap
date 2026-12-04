@@ -4,10 +4,10 @@
 // The bench tops up ammo and the turn clock between ticks, which the game never
 // does. Open /slugs-fx.html under `npm run dev`.
 import './index.css';
-import { advance, CHARGE_TICKS, explode, KEY, newGame, px, solidAt, W, TICK_MS, WEAPON, WEAPONS } from './slugsGameLogic';
+import { advance, CHARGE_TICKS, explode, KEY, newGame, px, solidAt, TICK_MS, widthOf, WEAPON, WEAPONS } from './slugsGameLogic';
 import type { Act, Input, SlugEvent, SlugsState, WeaponId } from './slugsGameLogic';
 import { drawHeldWeapon, drawSlug } from './components/slugs/slugArt';
-import type { SlugAnim } from './components/slugs/slugArt';
+import type { SlugAnim, SlugMood } from './components/slugs/slugArt';
 import { startBattlefield } from './components/slugs/slugsScene';
 import type { GameDriver } from './components/slugs/driver';
 import { THEME_IDS } from './components/slugs/slugThemes';
@@ -37,7 +37,10 @@ const params = new URLSearchParams(window.location.search);
 const seed = Number(params.get('seed') ?? 7);
 const asked = params.get('theme');
 const theme: ThemeId = THEME_IDS.find((id) => id === asked) ?? 'countryside';
-const state = newGame(seed, [{ name: 'Reds', control: 'human' }, { name: 'Blues', control: 'human' }], 4, {
+// ?teams=6&per=8 makes the busiest match the setup allows, for timing frames under load.
+const TEAM_NAMES = ['Reds', 'Blues', 'Greens', 'Golds', 'Pinks', 'Teals'];
+const teamCount = Math.min(TEAM_NAMES.length, Math.max(2, Number(params.get('teams') ?? 2)));
+const state = newGame(seed, TEAM_NAMES.slice(0, teamCount).map((name) => ({ name, control: 'human' as const })), Number(params.get('per') ?? 4), {
   weapons: 'all', mines: 4, barrels: 6, turnSeconds: 600,
 });
 
@@ -192,6 +195,8 @@ for (const ms of [40, 120, 300]) {
 $('thaw').onclick = () => setFrozen(false);
 // For a blast by hand, which has no launch to time from: freeze it from the console a set time after the click.
 (window as unknown as { benchFreeze: typeof setFrozen }).benchFreeze = setFrozen;
+// The bench's own match, to stand slugs where a reaction can be watched from the console.
+(window as unknown as { benchState: SlugsState }).benchState = state;
 
 const keyBits: Record<string, number> = { ArrowLeft: KEY.left, ArrowRight: KEY.right, ArrowUp: KEY.up, ArrowDown: KEY.down };
 window.addEventListener('keydown', (e) => {
@@ -241,7 +246,7 @@ $('stress').onclick = () => {
   const big = [73, 73, 99, 48, 48, 48, 48];
   for (let i = 0; i < 14; i++) {
     const x = Math.round(px(slug.x) + (i - 7) * 40 + (Math.random() - 0.5) * 20);
-    if (x < 0 || x >= W) continue;
+    if (x < 0 || x >= widthOf(state.terrain)) continue;
     blastAt(x, groundBelow(x, px(slug.y) - 120), big[i % big.length]);
   }
 };
@@ -285,6 +290,12 @@ function cell(label: string, draw: (ctx: CanvasRenderingContext2D, t: number) =>
   cells.push({ ctx: c.getContext('2d')!, draw });
 }
 for (const anim of ANIMS) cell(anim, (ctx, t) => drawSlug(ctx, { facing: 1, aim: 20, t, anim, crawl: Math.floor(t / 40) % 18 }));
+// Reactions (slugMood.ts) over the idle pose, and eyes watching something that circles round the slug.
+const MOODS: SlugMood[] = ['worried', 'glad', 'dismayed', 'dazed'];
+for (const mood of MOODS) cell(mood, (ctx, t) => drawSlug(ctx, { facing: 1, aim: 20, t, anim: 'idle', crawl: 0, mood, look: { x: -1, y: 0 } }));
+// A hat sits over the stalks' roots, so each reaction is checked under the tallest one too.
+for (const mood of MOODS) cell(`${mood}, hat`, (ctx, t) => drawSlug(ctx, { facing: 1, aim: 20, t, anim: 'idle', crawl: 0, mood, hat: 'tophat', band: '#3a7bd5' }));
+cell('watching', (ctx, t) => drawSlug(ctx, { facing: 1, aim: 20, t, anim: 'idle', crawl: 0, look: { x: Math.cos(t / 600), y: Math.sin(t / 600) } }));
 for (const weapon of WEAPONS) {
   cell(weapon, (ctx, t) => {
     drawSlug(ctx, { facing: 1, aim: 20, t, anim: 'aim', crawl: 0, weapon });

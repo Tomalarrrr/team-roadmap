@@ -18,8 +18,16 @@ import { buildMap, type MapDesignId } from './slugsMaps';
 
 export const TICK_MS = 20;
 export const ONE = 65536;
-export const W = 1920;
+/**
+ * The land's height in world px. Every field size shares it, so the water, the sky and the camera's
+ * reach up and down are the same on all of them; only the width changes.
+ */
 export const H = 696;
+export type FieldSize = 'small' | 'regular' | 'large';
+/** World px across each field size. Regular is the original 1920. Ours. */
+export const FIELD_W: Record<FieldSize, number> = { small: 1280, regular: 1920, large: 2880 };
+/** The width of a land mask, which holds W × H bytes. */
+export const widthOf = (t: Uint8Array) => t.length / H;
 
 /** 0.24 px/frame². */
 export const GRAVITY = 15728;
@@ -62,7 +70,7 @@ const AIR_TOP = JUMP.vx;
  * shot or a blast measures to, standing on the same feet; the land meets every size as the one SLUG_HALF box,
  * so all of them fit the same caves and seats. All ours.
  */
-export type Build = 'small' | 'regular' | 'large';
+export type Build = 'tiny' | 'small' | 'regular' | 'large' | 'huge';
 export interface BuildSpec {
   hp: number;
   walk: number;
@@ -72,16 +80,24 @@ export interface BuildSpec {
   halfH: number;
 }
 export const BUILD: Record<Build, BuildSpec> = {
+  tiny: { hp: 50, walk: 175, leap: 125, thrown: 160, halfW: 2, halfH: 4 },
   small: { hp: 80, walk: 140, leap: 115, thrown: 125, halfW: 3, halfH: 6 },
   regular: { hp: 100, walk: 100, leap: 100, thrown: 100, halfW: SLUG_HALF_W, halfH: SLUG_HALF_H },
   large: { hp: 130, walk: 75, leap: 90, thrown: 75, halfW: 6, halfH: 10 },
+  huge: { hp: 180, walk: 55, leap: 80, thrown: 50, halfW: 8, halfH: 14 },
 };
 /** What a slug of this build starts with. */
 export const buildHp = (startHp: number, build: Build) => Math.trunc((startHp * BUILD[build].hp) / 100);
 /** Two a team get one small and one large rather than a regular and an odd one out, so no team's mix is better. */
 const MIX: readonly Build[] = ['small', 'large', 'regular'];
-const buildFor = (sizes: SlugsOptions['sizes'], k: number, perTeam: number): Build =>
-  sizes === 'same' || (sizes === 'mixed' && perTeam === 1) ? 'regular' : sizes === 'mixed' ? MIX[k % MIX.length] : sizes;
+/** Wild deals every build, the extremes first, in the same order to every team. */
+const WILD: readonly Build[] = ['tiny', 'huge', 'small', 'large', 'regular'];
+const buildFor = (sizes: SlugsOptions['sizes'], k: number, perTeam: number): Build => {
+  if (sizes === 'same' || ((sizes === 'mixed' || sizes === 'wild') && perTeam === 1)) return 'regular';
+  if (sizes === 'mixed') return MIX[k % MIX.length];
+  if (sizes === 'wild') return WILD[k % WILD.length];
+  return sizes;
+};
 
 /**
  * Landing faster than this hurts, by `((v - 8 + 1/65536) * FALL_COEF + 18) / 18` hp, and ends the turn.
@@ -143,12 +159,32 @@ export interface SlugsOptions {
   waterRise: number;
   /** Which map design the land is built from (slugsMaps.ts). */
   map: MapDesignId;
+  /** How wide the battlefield is (FIELD_W). */
+  field: FieldSize;
   /** 'players': before the first turn each team picks where its slugs start, one slug at a time (Worms' manual placement). */
   placing: 'auto' | 'players';
   /** Crates parachute in between turns: a weapon, 25 hp, or a utility, for whoever touches one first. */
   crates: boolean;
-  /** 'same': every slug is regular. 'mixed': each team gets the same mix of builds. Or every slug is of the one build. */
-  sizes: 'same' | 'mixed' | 'small' | 'large';
+  /**
+   * 'same': every slug is regular. 'mixed': each team gets the same mix of small, large and regular; 'wild', of all
+   * five builds. Or every slug is of the one build.
+   */
+  sizes: 'same' | 'mixed' | 'small' | 'large' | 'tiny' | 'huge' | 'wild';
+  /** Gravity as a percent of the measured 0.24 px/frame²: shots, jumps and falls all follow it. */
+  gravity: number;
+  /** Every crater's radius as a percent of its weapon's own. Damage reaches as far as the crater does. */
+  blast: number;
+  /** Fall damage as a percent of the rules' own; at 0 a hard landing neither hurts nor ends the turn. */
+  falls: number;
+  /** 'endless': what a team starts with never runs out. Weapons only found in crates stay that way. */
+  ammo: 'stocked' | 'endless';
+  /** Plank bridges and jetties, ropes to climb and spring pads dressed onto the land, and how many (FIXTURE_MOST). */
+  fixtures: 'none' | 'some' | 'lots';
+  /**
+   * How the slugs are dressed, which no rule reads (slugOutfits.ts): a hat a team, every slug its own hat and
+   * costume, outfits that suit the ground, or the neck band alone.
+   */
+  outfits: 'team' | 'mixed' | 'ground' | 'none';
 }
 
 export const DEFAULT_OPTIONS: SlugsOptions = {
@@ -161,9 +197,16 @@ export const DEFAULT_OPTIONS: SlugsOptions = {
   roundMinutes: ROUND_TICKS / 3000,
   waterRise: WATER_RISE,
   map: 'classic',
+  field: 'regular',
   placing: 'auto',
   crates: true,
   sizes: 'same',
+  gravity: 100,
+  blast: 100,
+  falls: 100,
+  ammo: 'stocked',
+  fixtures: 'none',
+  outfits: 'team',
 };
 
 // --- Fixed-point trig: sin of 0..90 degrees, times ONE. ---
@@ -220,7 +263,9 @@ export type WeaponId =
   | 'uppercut' | 'spade' | 'prod'
   | 'rope' | 'jetpack' | 'parachute' | 'teleport' | 'girder' | 'blowtorch' | 'drill'
   | 'lowgrav' | 'fastwalk' | 'laser' | 'double'
-  | 'sticky' | 'puffball' | 'salt' | 'hail';
+  | 'sticky' | 'puffball' | 'salt' | 'hail'
+  | 'conker' | 'plughole' | 'geyser' | 'mudpie' | 'boomerang' | 'marble'
+  | 'harpoon' | 'skimmer' | 'bathtub';
 
 export const WEAPONS: readonly WeaponId[] = [
   'bazooka', 'homing', 'mortar', 'grenade', 'cluster', 'seedpod', 'jar', 'borer',
@@ -229,9 +274,11 @@ export const WEAPONS: readonly WeaponId[] = [
   'uppercut', 'spade', 'prod',
   'rope', 'jetpack', 'parachute', 'teleport', 'girder', 'blowtorch', 'drill',
   // Appended, not grouped with the tools: an online input names a weapon by its place in this list,
-  // in one base-36 digit, so 36 is as many as it can hold.
+  // in one character of 62 (slugsSync's WEAPON_CHARS), so 62 is as many as it can hold.
   'lowgrav', 'fastwalk', 'laser', 'double',
   'sticky', 'puffball', 'salt', 'hail',
+  'conker', 'plughole', 'geyser', 'mudpie', 'boomerang', 'marble',
+  'harpoon', 'skimmer', 'bathtub',
 ];
 
 /** 'utility': switched on for the rest of the turn, and does not use up the turn's attack. */
@@ -313,6 +360,15 @@ export const WEAPON: Record<WeaponId, WeaponSpec> = {
   puffball: { name: 'Puffball', desc: 'Charged and drifts with the wind; bursts on contact and throws every slug within 90 px. No damage: a fall or the water does the rest.', category: 'special', use: 'charge', ammo: 2, fuse: false, wind: true, aims: true, ends: true, damage: 0, crater: 0, bias: 0, retreat: RETREAT_TICKS, classic: false },
   salt: { name: 'Salt bag', desc: 'Charged and drifts with the wind; salts every slug within 60 px. A salted slug loses 5 health after every turn, down to 1, until it picks up a health crate.', category: 'special', use: 'charge', ammo: 1, fuse: false, wind: true, aims: true, ends: true, damage: 0, crater: 0, bias: 0, retreat: RETREAT_TICKS, classic: false },
   hail: { name: 'Hailstorm', desc: 'Pick a point: ten hailstones fall across 160 px of it, 15 damage each.', category: 'special', use: 'target', ammo: 1, fuse: false, wind: false, aims: false, ends: true, damage: 15, crater: 14, bias: 0, retreat: RETREAT_TICKS, classic: false },
+  conker: { name: 'Conker', desc: 'Thrown, and ignores the wind. It cracks in two at each of its first two bounces, a small blast each time, and the last four pieces burst where they land.', category: 'explosive', use: 'charge', ammo: 1, fuse: false, wind: false, aims: true, ends: true, damage: 20, crater: 18, bias: 10, retreat: RETREAT_TICKS, classic: false },
+  plughole: { name: 'Plughole', desc: 'Thrown, and ignores the wind. Where it lands it drags every slug and loose thing within 150 px towards it, three gulps in 2 s, then bursts for 40.', category: 'special', use: 'charge', ammo: 1, fuse: false, wind: false, aims: true, ends: true, damage: 40, crater: 36, bias: 20, retreat: RETREAT_TICKS, classic: false },
+  geyser: { name: 'Geyser', desc: 'Pick a point: the ground under it rumbles, then spouts for 1.2 s and throws whatever is over the spot high into the air. No damage: the fall does it.', category: 'special', use: 'target', ammo: 1, fuse: false, wind: false, aims: false, ends: true, damage: 0, crater: 0, bias: 0, retreat: RETREAT_TICKS, classic: false },
+  mudpie: { name: 'Mud pie', desc: 'Charged and drifts with the wind; leaves a lump of new land 36 px across where it lands, built round any slug in the way.', category: 'tool', use: 'charge', ammo: 2, fuse: false, wind: true, aims: true, ends: true, damage: 0, crater: 0, bias: 0, retreat: RETREAT_TICKS, classic: false },
+  boomerang: { name: 'Boomerang', desc: 'Thrown in a loop that curls up and back towards you: 30 damage to the first slug it meets. Catch it on the way back and you keep it.', category: 'special', use: 'charge', ammo: 1, fuse: false, wind: false, aims: true, ends: true, damage: 30, crater: 0, bias: 0, retreat: RETREAT_TICKS, classic: false },
+  harpoon: { name: 'Harpoon', desc: 'Fires a barbed line 320 px along the aim. A slug it hits takes 10 and is reeled in to your feet; a crate or barrel is reeled in too; land it hits reels you to it.', category: 'firearm', use: 'shot', ammo: 2, fuse: false, wind: false, aims: true, ends: true, damage: 10, crater: 0, bias: 0, retreat: RETREAT_TICKS, classic: false },
+  skimmer: { name: 'Skimming stone', desc: 'Thrown, and ignores the wind. Meeting the water at a shallow angle it skips off it, up to four times; it bursts for 40 on land or a slug.', category: 'special', use: 'charge', ammo: 2, fuse: false, wind: false, aims: true, ends: true, damage: 40, crater: 36, bias: 10, retreat: RETREAT_TICKS, classic: false },
+  bathtub: { name: 'Bathtub', desc: 'Only from crates. Pick a point: a cast-iron bath drops on it, bursts for 60, and its water washes every slug within 160 px away.', category: 'special', use: 'target', ammo: 0, fuse: false, wind: false, aims: false, ends: true, damage: 60, crater: 52, bias: 30, retreat: RETREAT_TICKS, classic: false },
+  marble: { name: 'Marble', desc: 'Flies straight and glances off the land up to five times; 30 damage to the first slug, barrel or crate it meets, which can be you.', category: 'firearm', use: 'shot', ammo: 2, fuse: false, wind: false, aims: true, ends: true, damage: 30, crater: 10, bias: 5, retreat: RETREAT_TICKS, classic: false },
 };
 
 /** What each utility switches on, as a bit of `SlugsState.boost`. */
@@ -321,7 +377,10 @@ export type BoostId = keyof typeof BOOST;
 export const isBoost = (w: WeaponId): w is BoostId => w in BOOST;
 
 /** Gravity this tick: halved while a low gravity is on, for everything that falls. */
-export const gravity = (state: SlugsState) => (state.boost & BOOST.lowgrav ? GRAVITY >> 1 : GRAVITY);
+export const gravity = (state: SlugsState) => {
+  const g = Math.trunc((GRAVITY * state.opts.gravity) / 100);
+  return state.boost & BOOST.lowgrav ? g >> 1 : g;
+};
 
 const CLUSTER_BITS = 5;
 /** Mortar bomblets: about 19 hp and 35 px craters each (worms2d.info). How many there are is ours. */
@@ -333,7 +392,8 @@ const BIT_LIFE = 9 * 50;
 const POD_SEEDS = 4;
 const SHOTGUN_SHOTS = 2;
 const SHOT_RANGE = 900;
-const LONG_RANGE = 2400;
+/** A long shot crosses the whole map: 2400 px, or the field's width on a field wider than that. */
+const longRange = (t: Uint8Array) => Math.max(2400, widthOf(t));
 const DYNAMITE_FUSE = 5 * 50;
 const JAR_FUSE = 3 * 50;
 export const STRIKE_MISSILES = 5;
@@ -352,6 +412,65 @@ const PUFF_PUSH = 9 * ONE;
 /** Salt: how far it carries, and what a salted slug loses after every turn. Ours. */
 export const SALT_REACH = 60;
 export const SALT_LOSS = 5;
+/** Conker: bounces it cracks at before the pieces go off on contact, and how its two halves are thrown apart. Ours. */
+export const CONKER_CRACKS = 2;
+const CONKER_SPLIT = 2 * ONE;
+const CONKER_POP = 4 * ONE;
+/** Plughole: how far it drags, its gulps and the ticks between them, and the hop each gulp gives. Ours. */
+export const PLUG_REACH = 150;
+export const PLUG_GULPS = 3;
+export const PLUG_GAP = 25;
+const PLUG_HOP = 3 * ONE;
+/** A hop of PLUG_HOP is in the air about 25 ticks: across twice that, it lands halfway to the hole. */
+const PLUG_FLIGHT = 50;
+const PLUG_TOP = 5 * ONE;
+/**
+ * Geyser: ticks of rumble, then of spout; the column's half width and height; how fast it lifts (times a build's
+ * `thrown`) and how fast it spills what it lifts off to one side. Ours.
+ */
+export const GEYSER_RUMBLE = 40;
+export const GEYSER_SPOUT = 60;
+export const GEYSER_HALF = 16;
+export const GEYSER_HIGH = 220;
+const GEYSER_LIFT = 7 * ONE;
+const GEYSER_SPILL = ONE / 2;
+const GEYSER_VENT = 6;
+/** Mud pie: the radius of the lump it leaves. Ours. */
+export const MUD_REACH = 18;
+/**
+ * Boomerang: its fastest throw, the degrees it turns a tick (a whole loop in 1.8 s), how long it flies before it
+ * drops, and how hard it knocks what it hits. Ours.
+ */
+const RANG_TOP = 14 * ONE;
+export const RANG_TURN = 4;
+export const RANG_LOOP = 100;
+const RANG_KNOCK = 5 * ONE;
+/** Marble: its speed, the bounces it takes before it breaks, and how long it lasts. Ours. */
+const MARBLE_SPEED = 12 * ONE;
+export const MARBLE_BOUNCES = 5;
+const MARBLE_LIFE = 4 * 50;
+/**
+ * Harpoon: how far the line reaches, the hop a reeled slug or object is given, the most it may cross a tick, and
+ * how far short of the shooter a reeled slug is aimed to land. Ours.
+ */
+export const HARPOON_REACH = 320;
+const HARPOON_HOP = 4 * ONE;
+const HARPOON_TOP = 10 * ONE;
+const HARPOON_SHORT = 14;
+/** Reeled to land, the shooter rises this much over the point it hit, to come down on top of it. Ours. */
+const HARPOON_OVER = 20;
+/** Reeled to land: how far up a face it looks for the top, and how far past the edge it lands. Ours. */
+const HARPOON_CLIMB = 60;
+const HARPOON_PAST = 8;
+/** Skimming stone: skips it can take, and what a skip keeps of its speed along and off the water, of ONE. Ours. */
+export const SKIM_MOST = 4;
+const SKIM_ALONG = 55705;
+const SKIM_OFF = 45875;
+/** Slower than this along the water, or steeper than 1 in 2, it sinks rather than skips. Ours. */
+const SKIM_SLOWEST = 3 * ONE;
+/** Bathtub: how far its water reaches and how fast it throws a slug right beside it. Ours. */
+export const BATH_REACH = 160;
+const BATH_PUSH = 8 * ONE;
 /** Homing: flies as a shell for 0.5 s, steers until 4 s, goes off by itself at 10 s. */
 const HOMING_LOCK = 25;
 const HOMING_END = 200;
@@ -443,10 +562,13 @@ const CRATE_DROP = 160;
 export type CrateKind = 'weapon' | 'health' | 'utility';
 const CRATE_KINDS: readonly (readonly [CrateKind, number])[] = [['weapon', 20], ['health', 10], ['utility', 10]];
 const UTILITY_GIFTS: readonly (readonly [WeaponId, number])[] = [['fastwalk', 20], ['laser', 10], ['double', 15], ['lowgrav', 10], ['jetpack', 10]];
-const WEAPON_GIFTS = WEAPONS.filter((w) => WEAPON[w].ammo > 0 && !UTILITY_GIFTS.some(([u]) => u === w));
+/** The bathtub has no stock to start with: a crate is the only way to get one. */
+export const WEAPON_GIFTS = WEAPONS.filter((w) => (WEAPON[w].ammo > 0 || w === 'bathtub') && !UTILITY_GIFTS.some(([u]) => u === w));
 export const crateKind = (gift: Gift): CrateKind =>
   gift === 'health' ? 'health' : UTILITY_GIFTS.some(([u]) => u === gift) ? 'utility' : 'weapon';
-export const objHalf = (kind: ObjKind) => (kind === 'mine' ? MINE_HALF : kind === 'crate' ? CRATE_HALF : BARREL_HALF);
+/** A spring pad lies low, as a mine does, and wider. Ours. */
+const SPRING_HALF = { w: 6, h: 3 };
+export const objHalf = (kind: ObjKind) => (kind === 'mine' ? MINE_HALF : kind === 'crate' ? CRATE_HALF : kind === 'spring' ? SPRING_HALF : BARREL_HALF);
 /** A grenade keeps 96% of its speed along the ground, and 60% (high bounce) or 30% (low) of it off the ground. */
 const BOUNCE_ALONG = 62915;
 const BOUNCE_HIGH = 39322;
@@ -469,7 +591,9 @@ const POP_CRATER = 20;
 export type ProjKind =
   | 'shell' | 'grenade' | 'cluster' | 'bit' | 'dynamite' | 'missile'
   | 'homing' | 'mortar' | 'pod' | 'seed' | 'jar' | 'borer' | 'snail' | 'stone'
-  | 'sticky' | 'puffball' | 'salt' | 'hailstone';
+  | 'sticky' | 'puffball' | 'salt' | 'hailstone'
+  | 'conker' | 'conkerhalf' | 'plughole' | 'geyser' | 'mudpie' | 'boomerang' | 'marble'
+  | 'skimmer' | 'bathtub';
 
 export interface Proj {
   id: number;
@@ -496,23 +620,29 @@ export interface Proj {
   /** Sticky grenade: what it clings to, the slug's or object's id in `on`; null while loose. */
   stuck: 'land' | 'slug' | 'obj' | null;
   on: number;
-  /** The point a homing missile steers to, in px. A sticky grenade on a slug or object: where on it, from its middle. */
+  /**
+   * The point a homing missile steers to, in px. A sticky grenade on a slug or object: where on it, from its middle.
+   * A boomerang: the heading it was thrown at, in degrees from its facing, and its speed.
+   */
   tx: number;
   ty: number;
-  /** Which way a snail crawls. */
+  /** Which way a snail crawls, or a boomerang was thrown. */
   dir: 1 | -1;
-  /** Borer: ticks of tunnel left once it has met land (0 before). Millstone: ticks until it can burst again. */
+  /**
+   * Borer: ticks of tunnel left once it has met land (0 before). Millstone: ticks until it can burst again.
+   * Plughole: ticks until it bursts, once it has landed (0 before).
+   */
   dig: number;
-  /** Snail: hops at the wall in front of it. */
+  /** Snail: hops at the wall in front of it. Conker: cracks so far. Marble: bounces so far. Boomerang: 1 once it drops. */
   hops: number;
 }
 
-export type ObjKind = 'mine' | 'barrel' | 'crate';
+export type ObjKind = 'mine' | 'barrel' | 'crate' | 'spring';
 
 /** What a crate holds: a weapon or utility for the team that picks it up, or health for the slug. */
 export type Gift = WeaponId | 'health';
 
-/** Things lying on the land between turns: mines, barrels and crates. */
+/** Things lying on the land between turns: mines, barrels, crates and spring pads. */
 export interface Obj {
   id: number;
   kind: ObjKind;
@@ -527,7 +657,7 @@ export interface Obj {
   delay: number;
   /** Mine: tripped and fizzled; it never goes off. */
   dud: boolean;
-  /** Mine: ticks before a slug can trip it, so whoever drops it has the retreat to get clear. */
+  /** Mine: ticks before a slug can trip it, so whoever drops it has the retreat to get clear. Spring: ticks before it throws again. */
   arm: number;
   /** Barrel: damage it takes before it bursts. Crate: 1, and 0 once a blast has broken it. */
   hp: number;
@@ -579,6 +709,19 @@ export interface Team {
   weapon: WeaponId;
   fuse: number;
   bounceHigh: boolean;
+  /** How the computer plays this team, if it does. */
+  temper: Temper;
+  /**
+   * The computer's ranging, kept from turn to turn: the enemy this team last shot at (-1 none) and where it
+   * stood, the shots it has had at it there, and the error the last one carried, as CpuPlan's. Plain values,
+   * so cloneState's copy of a team is a full one.
+   */
+  ranged: number;
+  rangedX: number;
+  rangedY: number;
+  rangedN: number;
+  offAim: number;
+  offPower: number;
 }
 
 export interface Slug {
@@ -592,8 +735,8 @@ export interface Slug {
   y: number;
   vx: number;
   vy: number;
-  /** 'rope' swinging, 'jet' on a jetpack, 'chute' under a parachute, 'zip' hanging from a zip line. */
-  mode: 'stand' | 'air' | 'slide' | 'rope' | 'jet' | 'chute' | 'zip';
+  /** 'rope' swinging, 'jet' on a jetpack, 'chute' under a parachute, 'zip' hanging from a zip line, 'climb' on a cord hung from a ledge. */
+  mode: 'stand' | 'air' | 'slide' | 'rope' | 'jet' | 'chute' | 'zip' | 'climb';
   /** Thrown by a blast or a blow: it cannot steer, and skids where it lands. */
   blown: boolean;
   /** Jetpack thrusters burning this tick, as KEY bits (up, left, right); 0 or absent when none. */
@@ -652,18 +795,49 @@ export type SlugEvent =
   | { k: 'crate'; x: number }
   /** Slug `id` picked up a crate at (x, y). */
   | { k: 'gift'; id: number; what: Gift; x: number; y: number }
-  /** A puffball or a salt bag burst at (x, y), reaching `r` px. */
+  /**
+   * A puffball or a salt bag burst at (x, y), reaching `r` px; a plughole gulped there, dragging from `r` px; a mud
+   * pie left a lump of land `r` px round there.
+   */
   | { k: 'puff' | 'salt'; x: number; y: number; r: number }
+  | { k: 'gulp'; x: number; y: number; r: number }
+  | { k: 'mud'; x: number; y: number; r: number }
+  /** A geyser at (x, y) began to rumble, or to spout. */
+  | { k: 'geyser'; x: number; y: number; spout: boolean }
+  /** Slug `id` caught its own boomerang. */
+  | { k: 'catch'; id: number; x: number; y: number }
+  /** Slug `id` fired a harpoon from (x0, y0); it stopped at (x1, y1) on a slug, an object, land, or nothing. */
+  | { k: 'harpoon'; id: number; x0: number; y0: number; x1: number; y1: number; on: 'slug' | 'obj' | 'land' | 'none' }
+  /** A bathtub's water thrown out from (x, y), reaching `r` px. */
+  | { k: 'wash'; x: number; y: number; r: number }
   /** Slug `id` switched on a utility. */
   | { k: 'boost'; id: number; w: WeaponId }
   /** Slug `id` caught zip line `line`, or came off it. */
   | { k: 'zip'; id: number; line: number; on: boolean }
   /** Zip line `line` was cut, or lost a post, at (x, y). */
-  | { k: 'zipcut'; line: number; x: number; y: number };
+  | { k: 'zipcut'; line: number; x: number; y: number }
+  /** Slug `id` took hold of cord `cord`, or came off it. */
+  | { k: 'cord'; id: number; cord: number; on: boolean }
+  /** Cord `cord` was cut at row `y`, or fell whole; `len` px of it came away, from `y` down. */
+  | { k: 'cordcut'; cord: number; y: number; len: number }
+  /** Spring pad `id`, lying at (x, y), threw a slug or a shot. */
+  | { k: 'spring'; id: number; x: number; y: number };
 
 /** Where the computer's turn has got to: searching shots, looking for a place to move to, moving, trying out the shot, aiming it. */
 export type CpuStage = 'shots' | 'moves' | 'move' | 'check' | 'aim';
 export type CpuMove = 'walk' | 'jet' | 'rope' | 'teleport';
+/**
+ * A computer team's way of playing, dealt from the match seed so that two computer teams in a match differ
+ * and a seed plays the same again. It leans the weapons picked and where the slug goes; it never changes
+ * how well the level aims. Ours.
+ */
+export type Temper = 'bomber' | 'marksman' | 'digger' | 'daredevil' | 'hoarder';
+export const TEMPERS: readonly Temper[] = ['bomber', 'marksman', 'digger', 'daredevil', 'hoarder'];
+/**
+ * A lapse the lower levels may have on a turn: 'wind' aims as if there were none, 'blast' forgets its own
+ * blast reaches it, 'ledge' runs from its shot without minding a drop onto land.
+ */
+export type CpuSlip = 'none' | 'wind' | 'blast' | 'ledge';
 
 /** The computer's turn so far. Plain values only, so cloneState's shallow copy is a full one. */
 export interface CpuPlan {
@@ -684,6 +858,7 @@ export interface CpuPlan {
   aim0: number;
   power0: number;
   tx0: number;
+  fuse0: number;
   /** Shots tried out and turned down for hurting its own side. */
   tries: number;
   /** A weapon left out of the second search after its shot kept hurting its own side. */
@@ -701,13 +876,36 @@ export interface CpuPlan {
   /** Ticks on the jetpack or rope so far; -1 after the rope is fired and before it catches. */
   flown: number;
   moves: number;
+  /** The team's temperament; null on a scratch plan that only ranks places to stand. */
+  temper: Temper | null;
+  /** This turn's draw for which weapons it fancies (see `liking`). */
+  mood: number;
+  /** The weapon the team had in hand as the turn began, fancied a little less so the same one does not come out every turn. */
+  last: WeaponId | null;
+  slip: CpuSlip;
+  /** The wind it searches in, in WIND_FINE parts of a step: the real one as its level misjudges it. */
+  wind: number;
+  /** The enemy the shot is meant for, or -1. */
+  target: number;
+  /** The error the shot carries, in eighths of a degree and of a power tick. */
+  offAim: number;
+  offPower: number;
+  /** A utility to switch on before it fires. */
+  boost: BoostId | null;
+  /** After firing: the column it makes for, or -1 until that is chosen. */
+  goX: number;
+  /** The coarse look (quickWorth) from where it stands, which a place to move to is weighed against. */
+  quick: number;
 }
 
 export interface SlugsState {
   seed: number;
   rng: number;
   tick: number;
-  /** One byte a pixel: 0 empty, 1 land, 2 girder (destructible like land, drawn differently), 3 steel (STEEL: never carved). */
+  /**
+   * One byte a pixel: 0 empty, 1 land, 2 girder (destructible like land, drawn differently), 3 steel (STEEL: never carved),
+   * 4 a bridge's planks (WOOD: destructible like land).
+   */
   terrain: Uint8Array;
   water: number;
   wind: number;
@@ -748,6 +946,12 @@ export interface SlugsState {
   zips: Zip[];
   /** The slug hanging from a zip line, if one is. */
   ride: Ride | null;
+  /** Bridges and jetties laid into the land when the map was made, by id. */
+  bridges: Bridge[];
+  /** Ropes hung from ledges when the map was made, by id. */
+  cords: Cord[];
+  /** The slug climbing a cord, if one is. */
+  grip: Grip | null;
   jetFuel: number;
   /** Utilities on until the next turn begins, as BOOST bits. */
   boost: number;
@@ -798,11 +1002,23 @@ const SLUG_NAMES = [
   'Gloop', 'Ooze', 'Drizzle', 'Sprout', 'Mossy', 'Pebble', 'Slick', 'Dewdrop', 'Squelch', 'Tumble', 'Fern', 'Clover',
   'Puddle', 'Smudge', 'Wobble', 'Truffle', 'Bramble', 'Crumb', 'Sludge', 'Gherkin', 'Velvet', 'Glint', 'Mudlark', 'Nettle',
   'Parsnip', 'Rhubarb', 'Soggy', 'Toadstool', 'Bogey', 'Custard', 'Dribble', 'Lichen', 'Marrow', 'Noodle', 'Pickle', 'Spud',
+  'Splodge', 'Mulch', 'Biscuit', 'Turnip', 'Wellie', 'Drip', 'Gumbo', 'Sprocket', 'Pudding', 'Tadpole', 'Blot', 'Squidge',
+  'Bumble', 'Conker', 'Dumpling', 'Fungus', 'Goober', 'Haggis', 'Inkblot', 'Jelly', 'Kelp', 'Limpet', 'Muddle', 'Nugget',
+  'Oatcake', 'Quagmire', 'Radish', 'Slurp', 'Trickle', 'Vinegar', 'Waffle', 'Yolk', 'Zest', 'Algae', 'Barnacle', 'Crumpet',
+  'Dollop', 'Eggnog', 'Flump', 'Gravy', 'Hummus', 'Jumble', 'Kipper', 'Leek', 'Mildew', 'Nibble', 'Okra', 'Plop',
+  'Quince', 'Ripple', 'Sorrel', 'Treacle', 'Vetch', 'Wilt', 'Yam', 'Zucchini', 'Acorn', 'Bogwort', 'Chutney', 'Dandelion',
+  'Earwig', 'Fennel', 'Gristle', 'Hiccup', 'Ivy', 'Jam', 'Kale', 'Loam', 'Mash', 'Nudge', 'Oyster', 'Peat',
+  'Quiver', 'Rummage', 'Stodge', 'Thistle', 'Vole', 'Whiff', 'Yeast', 'Burp', 'Compost', 'Damp', 'Fidget', 'Goo',
+  'Sponge', 'Syrup', 'Tapioca', 'Twig', 'Wiggle', 'Porridge', 'Scone', 'Sprat', 'Stew', 'Suet', 'Swede', 'Trifle',
+  'Whelk', 'Woodlouse',
 ];
 
 // --- Terrain ---
 
-export const solidAt = (t: Uint8Array, x: number, y: number) => x >= 0 && x < W && y >= 0 && y < H && t[y * W + x] !== 0;
+export const solidAt = (t: Uint8Array, x: number, y: number) => {
+  const W = widthOf(t);
+  return x >= 0 && x < W && y >= 0 && y < H && t[y * W + x] !== 0;
+};
 
 function noise1(x: number, cell: number, seed: number): number {
   const i = Math.floor(x / cell);
@@ -829,6 +1045,7 @@ function noise2(x: number, y: number, cell: number, seed: number): number {
   return top + Math.trunc(((bottom - top) * sy) / cell);
 }
 
+/** Island spans on the regular field; other widths scale them. */
 const ISLAND_SPANS: readonly (readonly [number, number])[][] = [
   [[120, 1800]],
   [[80, 880], [1040, 1840]],
@@ -836,9 +1053,9 @@ const ISLAND_SPANS: readonly (readonly [number, number])[][] = [
 ];
 
 /** Land from the seed: one, two or three islands with rough edges, overhangs and caves. */
-export function buildTerrain(seed: number): Uint8Array {
+export function buildTerrain(seed: number, W = FIELD_W.regular): Uint8Array {
   const g = { rng: seed >>> 0 };
-  const spans = ISLAND_SPANS[randInt(g, ISLAND_SPANS.length)];
+  const spans = ISLAND_SPANS[randInt(g, ISLAND_SPANS.length)].map(([a, b]) => [Math.trunc((a * W) / 1920), Math.trunc((b * W) / 1920)]);
   const top = new Int32Array(W);
   for (let x = 0; x < W; x++) {
     const span = spans.find(([a, b]) => x >= a && x <= b);
@@ -892,6 +1109,7 @@ export function buildTerrain(seed: number): Uint8Array {
 
 /** One pass of a 3x3 majority vote, which rubs off single-pixel spikes and pits. */
 function smooth(t: Uint8Array): Uint8Array {
+  const W = widthOf(t);
   const out = new Uint8Array(W * H);
   for (let y = 1; y < H - 1; y++) {
     for (let x = 1; x < W - 1; x++) {
@@ -913,7 +1131,7 @@ export const STEEL = 3;
  */
 export const BED_TOP = WATER_START - 40;
 
-const inBed = (t: Uint8Array, i: number) => i >= BED_TOP * W && t[i] === 1;
+const inBed = (t: Uint8Array, i: number) => i >= BED_TOP * widthOf(t) && t[i] === 1;
 
 function clearSpan(t: Uint8Array, from: number, to: number): void {
   for (let i = from; i < to; i++) if (t[i] !== STEEL && !inBed(t, i)) t[i] = 0;
@@ -921,6 +1139,7 @@ function clearSpan(t: Uint8Array, from: number, to: number): void {
 
 /** Blow a round hole in the land. A map being made passes `bed` false, as its own hollows reach the water. */
 export function carve(t: Uint8Array, cx: number, cy: number, r: number, bed = true): void {
+  const W = widthOf(t);
   for (let dy = -r; dy <= r; dy++) {
     const y = cy + dy;
     if (y < 0 || y >= H) continue;
@@ -934,6 +1153,7 @@ export function carve(t: Uint8Array, cx: number, cy: number, r: number, bed = tr
 }
 
 function carveBox(state: SlugsState, x0: number, y0: number, x1: number, y1: number, live: boolean): void {
+  const W = widthOf(state.terrain);
   const ax = Math.max(0, x0);
   const bx = Math.min(W - 1, x1);
   for (let y = Math.max(0, y0); y <= Math.min(H - 1, y1); y++) if (bx >= ax) clearSpan(state.terrain, y * W + ax, y * W + bx + 1);
@@ -1082,6 +1302,7 @@ const SEAT_DROP = 16;
  * its body, its head and name, ground under its whole width, and off the edge.
  */
 function standingSpots(t: Uint8Array, water: number): Spot[] {
+  const W = widthOf(t);
   const spots: Spot[] = [];
   const clear = new Uint8Array(H);
   const rock = (x: number, y: number) => y >= 0 && t[y * W + x] !== 0;
@@ -1121,6 +1342,7 @@ function standingSpots(t: Uint8Array, water: number): Spot[] {
  * a jump leaves is a pit.
  */
 function walkRoom(t: Uint8Array, x: number, y: number, dir: number, water: number): number {
+  const W = widthOf(t);
   const y0 = y;
   for (let k = 1; k <= SEAT_ESCAPE; k++) {
     const nx = x + dir * k;
@@ -1141,6 +1363,7 @@ function walkRoom(t: Uint8Array, x: number, y: number, dir: number, water: numbe
  * closed cavern) counts its largest room as open instead.
  */
 function openRoom(t: Uint8Array, water: number): Uint8Array {
+  const W = widthOf(t);
   const sat = new Int32Array((W + 1) * (H + 1));
   for (let y = 0; y < H; y++) {
     let row = 0;
@@ -1202,6 +1425,7 @@ function openRoom(t: Uint8Array, water: number): Uint8Array {
 
 /** Standing spots in the room that joins the open air. */
 const openSpots = (state: SlugsState) => {
+  const W = widthOf(state.terrain);
   const open = openRoom(state.terrain, state.water);
   return standingSpots(state.terrain, state.water).filter((s) => open[s.y * W + s.x] === 1);
 };
@@ -1232,6 +1456,7 @@ const FRIEND_GAP = 60;
  * False if even that cannot seat them.
  */
 export function placeSlugs(state: SlugsState): boolean {
+  const W = widthOf(state.terrain);
   const spots = openSpots(state);
   const room = roomTest(state);
   if (spots.length === 0) return false;
@@ -1251,10 +1476,13 @@ export function placeSlugs(state: SlugsState): boolean {
     [spots, order, 1],
     [spots, order, 2],
     [sweep, together, 2],
+    // Six teams of eight on a small field: shoulder to shoulder rather than building land after land.
+    [sweep, together, 3],
   ];
   for (const [ground, slugs, relax] of tries) {
     const enemyGap = ENEMY_GAP >> relax;
-    const friendGap = FRIEND_GAP >> relax;
+    // The last pass still keeps two regular slugs apart.
+    const friendGap = Math.max(12, FRIEND_GAP >> relax);
     const seated: { slug: Slug; at: Spot }[] = [];
     for (const slug of slugs) {
       const at = ground.find(
@@ -1298,6 +1526,7 @@ const PLACE_NUDGE = 24;
  * water or deep in rock. The scene shows the same answer under the pointer.
  */
 export function placeSpot(state: SlugsState, x: number, y: number): Spot | null {
+  const W = widthOf(state.terrain);
   if (state.phase !== 'place') return null;
   const t = state.terrain;
   const lowest = state.water - SLUG_HALF_H - 1;
@@ -1387,6 +1616,7 @@ function nextToPlace(state: SlugsState): void {
  * computer takes it after the same pause it starts a turn with.
  */
 function placeTick(state: SlugsState, input: Input): void {
+  const W = widthOf(state.terrain);
   const team = state.teams[state.activeTeam];
   let at: Spot | null | undefined;
   if (isComputer(team)) {
@@ -1421,12 +1651,14 @@ const OBJ_CLEAR: readonly { mine: number; barrel: number; each: number }[] = [
   { mine: MINE_REACH + 12, barrel: 36, each: 28 },
 ];
 
-/** Lay the mines and barrels on ground a slug could start on, clear of the slugs, the zip posts and each other. */
+/** Lay the spring pads, then the mines and barrels on ground a slug could start on, clear of the slugs, the zip posts, the fixtures and each other. */
 function placeObjects(state: SlugsState): void {
+  const W = widthOf(state.terrain);
   const room = roomTest(state);
   // Only on ground that holds: a mine set down on a hillside slides off it before anyone has moved.
   const spots = openSpots(state).filter((s) => holds(dropAt(state.terrain, s.x, s.y + SLUG_HALF_H)));
   if (spots.length === 0) return;
+  laySprings(state, spots);
   const apart = (s: Spot, x: number, y: number) => Math.abs(x - s.x) + Math.abs(y - s.y);
   const lay = (kind: 'mine' | 'barrel', clear: (typeof OBJ_CLEAR)[number]) => {
     const half = kind === 'mine' ? MINE_HALF : BARREL_HALF;
@@ -1437,6 +1669,7 @@ function placeObjects(state: SlugsState): void {
       const at = { x: spot.x, y: spot.y + SLUG_HALF_H - half.h };
       if (state.slugs.some((g) => apart(at, px(g.x), px(g.y)) < clear[kind])) continue;
       if (state.zips.some((z) => apart(spot, z.ax, z.ay) < 48 || apart(spot, z.bx, z.by) < 48)) continue;
+      if (onFixture(state, spot)) continue;
       const gap = Math.min(W, ...state.objs.map((o) => apart(at, px(o.x), px(o.y))));
       if (gap < clear.each || !room(spot)) continue;
       drawn++;
@@ -1460,8 +1693,9 @@ function newObj(state: SlugsState, kind: ObjKind, x: number, y: number, delay: n
 }
 
 /** Stock a team for the weapon set: weapons outside it start at 0. */
-function startAmmo(set: SlugsOptions['weapons']): Record<WeaponId, number> {
-  return Object.fromEntries(WEAPONS.map((w) => [w, set === 'all' || WEAPON[w].classic ? WEAPON[w].ammo : 0])) as Record<WeaponId, number>;
+function startAmmo(set: SlugsOptions['weapons'], ammo: SlugsOptions['ammo']): Record<WeaponId, number> {
+  const stock = (w: WeaponId) => (set === 'all' || WEAPON[w].classic ? WEAPON[w].ammo : 0);
+  return Object.fromEntries(WEAPONS.map((w) => [w, ammo === 'endless' && stock(w) !== 0 ? -1 : stock(w)])) as Record<WeaponId, number>;
 }
 
 export function newGame(seed: number, setups: TeamSetup[], perTeam: number, options: Partial<SlugsOptions> = {}): SlugsState {
@@ -1470,7 +1704,7 @@ export function newGame(seed: number, setups: TeamSetup[], perTeam: number, opti
     seed,
     rng: (seed ^ 0x9e3779b9) >>> 0,
     tick: 0,
-    terrain: buildMap(opts.map, seed),
+    terrain: buildMap(opts.map, seed, FIELD_W[opts.field]),
     water: WATER_START,
     wind: 0,
     teams: [],
@@ -1503,6 +1737,9 @@ export function newGame(seed: number, setups: TeamSetup[], perTeam: number, opti
     ropeShots: ROPE_SHOTS,
     zips: [],
     ride: null,
+    bridges: [],
+    cords: [],
+    grip: null,
     jetFuel: 0,
     boost: 0,
     dudBag: [],
@@ -1516,6 +1753,13 @@ export function newGame(seed: number, setups: TeamSetup[], perTeam: number, opti
     const j = randInt(state, i + 1);
     [names[i], names[j]] = [names[j], names[i]];
   }
+  // Dealt by a generator of their own, so the match's other draws fall as they did before teams had temperaments.
+  const tempers = [...TEMPERS];
+  const deal = { rng: (seed ^ 0x51ed270b) >>> 0 };
+  for (let i = tempers.length - 1; i > 0; i--) {
+    const j = randInt(deal, i + 1);
+    [tempers[i], tempers[j]] = [tempers[j], tempers[i]];
+  }
   setups.forEach((setup, ti) => {
     const team: Team = {
       name: setup.name,
@@ -1524,10 +1768,17 @@ export function newGame(seed: number, setups: TeamSetup[], perTeam: number, opti
       slugs: [],
       last: -1,
       out: false,
-      ammo: startAmmo(opts.weapons),
+      ammo: startAmmo(opts.weapons, opts.ammo),
       weapon: 'bazooka',
       fuse: 3,
       bounceHigh: false,
+      temper: tempers[ti % tempers.length],
+      ranged: -1,
+      rangedX: 0,
+      rangedY: 0,
+      rangedN: 0,
+      offAim: 0,
+      offPower: 0,
     };
     for (let k = 0; k < perTeam; k++) {
       const id = state.slugs.length;
@@ -1541,9 +1792,17 @@ export function newGame(seed: number, setups: TeamSetup[], perTeam: number, opti
     }
     state.teams.push(team);
   });
+  dressLand(state, seed);
   // A land too broken to seat everyone is swapped for the next seed's.
-  for (let land = 1; !placeSlugs(state); land++) state.terrain = buildMap(opts.map, (seed + land * 7919) >>> 0);
+  for (let land = 1; !placeSlugs(state); land++) {
+    const next = (seed + land * 7919) >>> 0;
+    state.terrain = buildMap(opts.map, next, FIELD_W[opts.field]);
+    dressLand(state, next);
+  }
   state.zips = stringZips(state.terrain, state.water, seed);
+  if (opts.fixtures !== 'none') {
+    state.cords = hangCords(state.terrain, state.water, seed, fixtureCount(FIXTURE_MOST[opts.fixtures].cords, widthOf(state.terrain)), state.zips);
+  }
   // Placement still seats everyone first: it proves the land has room, and is where a slug no seat is free for stays.
   if (opts.placing === 'players') {
     beginPlacing(state);
@@ -1570,6 +1829,9 @@ export function cloneState(s: SlugsState): SlugsState {
     rope: s.rope && { ...s.rope, pts: s.rope.pts.map((q) => ({ ...q })) },
     zips: s.zips.map((z) => ({ ...z })),
     ride: s.ride && { ...s.ride },
+    bridges: s.bridges.map((b) => ({ ...b })),
+    cords: s.cords.map((c) => ({ ...c })),
+    grip: s.grip && { ...s.grip },
     dudBag: s.dudBag.slice(),
     placing: s.placing.slice(),
     // Spots are never changed, only the list replaced, so copies share them.
@@ -1589,6 +1851,7 @@ export function cloneState(s: SlugsState): SlugsState {
 const windRoll = (state: SlugsState) => randInt(state, WIND_MOST + 1) + randInt(state, WIND_MOST + 1) - WIND_MOST;
 
 function rollWind(state: SlugsState): void {
+  const W = widthOf(state.terrain);
   const slug = state.slugs[state.active];
   let wind = windRoll(state);
   // Leans toward the middle of the map from where the slug stands (ours: the source gives the lean, not its size).
@@ -1702,6 +1965,7 @@ function pickWeighted<T>(state: SlugsState, items: readonly (readonly [T, number
  * because the computer's rehearsals can run this too.
  */
 function dropCrate(state: SlugsState): void {
+  const W = widthOf(state.terrain);
   if (!state.opts.crates || state.objs.filter((o) => o.kind === 'crate').length >= CRATE_MOST) return;
   if (randInt(state, 100) >= CRATE_CHANCE) return;
   const kind = pickWeighted(state, state.sudden ? CRATE_KINDS.filter(([k]) => k !== 'health') : CRATE_KINDS);
@@ -1833,14 +2097,124 @@ function saltAround(state: SlugsState, x: number, y: number): void {
   for (const slug of state.slugs) if (slug.alive && distToSlug(slug, x, y) < SALT_REACH) slug.salted = true;
 }
 
+/**
+ * Sets a slug off at (vx, vy) whatever its build and however it was moving, where knock() adds to its speed and
+ * scales by the build's `thrown`: a pull aimed at a spot has to get there, heavy or light, and a slug still in the
+ * air from the last pull would otherwise carry on past it.
+ */
+function setOff(slug: Slug, vx: number, vy: number, blown: boolean): void {
+  knock(slug, 0, 0, blown);
+  slug.vx = vx;
+  slug.vy = vy;
+}
+
+/**
+ * A plughole's gulp: everything within reach hops towards (x, y), across about half the way, so three gulps
+ * bring it most of the way in. Hopping rather than sliding, it is dragged up a step or over a lip as well as off one.
+ */
+function gulp(state: SlugsState, x: number, y: number): void {
+  state.events.push({ k: 'gulp', x, y, r: PLUG_REACH });
+  const pull = (bx: number) => Math.max(-PLUG_TOP, Math.min(PLUG_TOP, Math.trunc(((x - bx) * ONE) / PLUG_FLIGHT)));
+  for (const slug of state.slugs) {
+    if (!slug.alive || distToSlug(slug, x, y) >= PLUG_REACH || Math.abs(px(slug.x) - x) <= BUILD[slug.build].halfW) continue;
+    setOff(slug, pull(px(slug.x)), -PLUG_HOP, true);
+  }
+  for (const b of [...state.projs.filter(loose), ...state.objs.filter((o) => o.kind !== 'barrel')]) {
+    if (unitTo(x, y, px(b.x), px(b.y)).d >= PLUG_REACH) continue;
+    b.vx = pull(px(b.x));
+    b.vy = -PLUG_HOP;
+    b.rest = false;
+    if ('chute' in b) b.chute = false;
+  }
+}
+
+/** A bathtub's water: every slug within reach thrown outward, harder the nearer, after the blast has had its say. */
+function wash(state: SlugsState, x: number, y: number): void {
+  state.events.push({ k: 'wash', x, y, r: BATH_REACH });
+  for (const slug of state.slugs) {
+    const d = distToSlug(slug, x, y);
+    if (slug.alive && d < BATH_REACH) throwFrom(slug, x, y, Math.trunc((BATH_PUSH * (BATH_REACH - d)) / BATH_REACH));
+  }
+}
+
+/** The speed to cross `dx` px in `ticks`, no faster than `top` either way. */
+const across = (dx: number, ticks: number, top: number) => Math.max(-top, Math.min(top, Math.trunc((dx * ONE) / Math.max(1, ticks))));
+
+/**
+ * A harpoon: a straight line out to HARPOON_REACH. What it catches is hopped over to the shooter; land it catches
+ * hops the shooter there, high enough to come down on top of the point it hit.
+ */
+function harpoon(state: SlugsState, slug: Slug): void {
+  const { x0, y0, x1, y1, stop } = shotEnd(state, slug, slug.aim, HARPOON_REACH);
+  const caught = stop === 'hit' ? state.slugs.find((s) => s.alive && s.id !== slug.id && onBody(s, x1, y1)) : undefined;
+  const obj = stop === 'hit' && !caught ? barrelAt(state, x1, y1) : undefined;
+  const on = caught ? 'slug' : obj ? 'obj' : stop === 'hit' ? 'land' : 'none';
+  state.events.push({ k: 'harpoon', id: slug.id, x0, y0, x1, y1, on });
+  // A hop of HARPOON_HOP is in the air 2 v / g ticks; whatever is reeled in crosses to the shooter's feet in that time.
+  const hop = Math.trunc((2 * HARPOON_HOP) / gravity(state));
+  const toward = px(slug.x) + slug.facing * HARPOON_SHORT;
+  if (caught) {
+    // Not thrown: it stops where it lands, at the shooter's feet, rather than skidding on past them.
+    setOff(caught, across(toward - px(caught.x), hop, HARPOON_TOP), -HARPOON_HOP, false);
+    hurt(state, caught, state.boost & BOOST.double ? 2 * WEAPON.harpoon.damage : WEAPON.harpoon.damage);
+  } else if (obj) {
+    obj.vx = across(toward - px(obj.x), hop, HARPOON_TOP);
+    obj.vy = -HARPOON_HOP;
+    obj.rest = false;
+    obj.chute = false;
+  } else if (on === 'land') {
+    // Caught on a face with its top in reach, the shooter is reeled up onto the top, just past the edge;
+    // on a face too tall, or a roof, to the foot of where it caught.
+    const t = state.terrain;
+    let tx = x1 + slug.facing * HARPOON_PAST;
+    let ty = y1;
+    for (let k = 0; k < HARPOON_CLIMB && solidAt(t, tx, ty); k++) ty--;
+    if (solidAt(t, tx, ty)) {
+      tx = x1 - slug.facing * SLUG_HALF_W;
+      ty = y1;
+    }
+    // Up to a little over the point, then down onto it: v = sqrt(2 g rise), up for v / g ticks and down for the rest.
+    const rise = Math.max(HARPOON_OVER, px(slug.y) + SLUG_HALF_H - ty + HARPOON_OVER);
+    const g = gravity(state);
+    const v = Math.min(SPEED_CAP, isqrt(2 * g * rise * ONE));
+    const ticks = Math.trunc(v / g) + isqrt(Math.trunc((2 * HARPOON_OVER * ONE) / g));
+    setOff(slug, across(tx - px(slug.x), ticks, HARPOON_TOP), -v, false);
+  }
+}
+
+/** A mud pie's lump: a disc of new land in the air round (x, y), leaving room for every slug and object where it is. */
+function lump(state: SlugsState, x: number, y: number): void {
+  const t = state.terrain;
+  const W = widthOf(t);
+  const r = MUD_REACH;
+  const room = [
+    ...state.slugs.filter((s) => s.alive).map((s) => ({ x: px(s.x), y: px(s.y), w: SLUG_HALF_W, h: SLUG_HALF_H })),
+    ...state.objs.map((o) => ({ x: px(o.x), y: px(o.y), ...objHalf(o.kind) })),
+  ].filter((b) => Math.abs(b.x - x) <= r + b.w + 1 && Math.abs(b.y - y) <= r + b.h + 1);
+  // A slug's box, as fits() reads it, takes the rows from h above its middle to h - 1 below; the row under that is its footing.
+  const kept = (cx: number, cy: number) => room.some((b) => Math.abs(cx - b.x) <= b.w + 1 && cy >= b.y - b.h - 1 && cy < b.y + b.h);
+  for (let dy = -r; dy <= r; dy++) {
+    const cy = y + dy;
+    if (cy < 0 || cy >= state.water) continue;
+    for (let dx = -r; dx <= r; dx++) {
+      const cx = x + dx;
+      if (cx < 0 || cx >= W || dx * dx + dy * dy > r * r || t[cy * W + cx] !== 0 || kept(cx, cy)) continue;
+      t[cy * W + cx] = 1;
+    }
+  }
+  state.events.push({ k: 'land', x0: x - r, y0: y - r, x1: x + r, y1: y + r }, { k: 'mud', x, y, r });
+}
+
 export function explode(state: SlugsState, x: number, y: number, damage: number, crater: number, bias: number, src?: BoomSource): void {
   // Double damage is the turn's attack: what lies on the map, or a slug popping, goes off as it always does.
   if (state.boost & BOOST.double && src !== 'barrel' && src !== 'mine' && src !== 'crate' && src !== 'pop') {
     damage *= 2;
     crater *= 2;
   }
+  crater = Math.trunc((crater * state.opts.blast) / 100);
   carve(state.terrain, x, y, crater);
   cutZips(state, x, y, crater);
+  cutCords(state, x, y, crater);
   state.events.push({ k: 'boom', x, y, r: crater, ...(src && { src }) });
   const kx = x;
   const ky = y + Math.trunc((crater * bias) / 100);
@@ -1884,7 +2258,7 @@ export function explode(state: SlugsState, x: number, y: number, damage: number,
     if (o.kind === 'crate' && d < reach) o.chute = false;
     if (d >= crater) continue;
     if (o.kind === 'crate') o.hp = 0;
-    else if (!o.dud && o.fuse < 0) {
+    else if (o.kind === 'mine' && !o.dud && o.fuse < 0) {
       // A blast trips a mine whether or not it has armed, and it goes off as a slug would set it off.
       o.fuse = Math.max(1, o.delay);
       state.events.push({ k: 'mine', id: o.id, fuse: o.fuse });
@@ -1901,9 +2275,9 @@ function slugHitBy(state: SlugsState, p: Proj, x: number, y: number): Slug | und
   return state.slugs.find((s) => s.alive && (p.free || s.id !== p.owner) && onBody(s, x, y, 2));
 }
 
-/** A barrel or crate at (x, y), which a shot stops at. A mine lies too flat to be hit. */
+/** A barrel or crate at (x, y), which a shot stops at. A mine or a spring pad lies too flat to be hit. */
 const barrelAt = (state: SlugsState, x: number, y: number) =>
-  state.objs.find((o) => o.kind !== 'mine' && Math.abs(px(o.x) - x) <= objHalf(o.kind).w && Math.abs(px(o.y) - y) <= objHalf(o.kind).h);
+  state.objs.find((o) => o.kind !== 'mine' && o.kind !== 'spring' && Math.abs(px(o.x) - x) <= objHalf(o.kind).w && Math.abs(px(o.y) - y) <= objHalf(o.kind).h);
 
 export type ProjFate = 'flying' | 'boom' | 'gone';
 
@@ -1912,6 +2286,7 @@ export type ProjFate = 'flying' | 'boom' | 'gone';
  * looking ahead, so `live` says whether it may touch the state's events and land.
  */
 export function stepProj(state: SlugsState, p: Proj, live: boolean): ProjFate {
+  const W = widthOf(state.terrain);
   const t = state.terrain;
   p.age++;
   if (p.life >= 0 && p.age >= p.life) return 'boom';
@@ -1923,6 +2298,10 @@ export function stepProj(state: SlugsState, p: Proj, live: boolean): ProjFate {
   if (p.kind === 'snail') return stepSnail(state, p, live);
   if (p.kind === 'stone') return stepStone(state, p, live);
   if (p.kind === 'borer' && p.dig > 0) return stepBorer(state, p, live);
+  if (p.kind === 'plughole' && p.dig > 0) return stepPlug(state, p, live);
+  if (p.kind === 'geyser') return stepGeyser(state, p, live);
+  if (p.kind === 'boomerang') return stepRang(state, p, live);
+  if (p.kind === 'marble') return stepMarble(state, p, live);
   if (p.stuck && clings(state, p)) return 'flying';
   if (p.rest) {
     if (projHitsLand(t, px(p.x), px(p.y) + 1)) return 'flying';
@@ -1948,6 +2327,15 @@ export function stepProj(state: SlugsState, p: Proj, live: boolean): ProjFate {
     const ix = px(nx);
     const iy = px(ny);
     if (iy > state.water) {
+      if (p.kind === 'skimmer' && skims(p)) {
+        p.x = nx;
+        p.y = state.water * ONE;
+        p.vx = Math.trunc((p.vx * SKIM_ALONG) / ONE);
+        p.vy = -Math.trunc((p.vy * SKIM_OFF) / ONE);
+        p.hops++;
+        if (live) state.events.push({ k: 'splash', x: ix, big: false });
+        return 'flying';
+      }
       if (live) state.events.push({ k: 'splash', x: ix, big: false });
       return 'gone';
     }
@@ -1969,6 +2357,13 @@ export function stepProj(state: SlugsState, p: Proj, live: boolean): ProjFate {
       p.vx = Math.trunc((u.ux * BORER_SPEED) / ONE);
       p.vy = Math.trunc((u.uy * BORER_SPEED) / ONE);
       p.dig = BORER_TICKS;
+      return 'flying';
+    }
+    if (p.kind === 'plughole') {
+      // It stays where it was, against what it met, and works from there.
+      p.vx = p.vy = 0;
+      p.dig = (PLUG_GULPS + 1) * PLUG_GAP;
+      if (live) state.events.push({ k: 'bounce', x: px(p.x), y: px(p.y) });
       return 'flying';
     }
     if (p.fuse < 0) {
@@ -2039,6 +2434,9 @@ export function stepProj(state: SlugsState, p: Proj, live: boolean): ProjFate {
   return 'flying';
 }
 
+/** Whether a skimming stone coming down on the water skips: skips left, fast enough along it, and shallow enough. */
+const skims = (p: Proj) => p.hops < SKIM_MOST && Math.abs(p.vx) >= SKIM_SLOWEST && Math.abs(p.vx) >= 2 * p.vy;
+
 /** A sticky grenade holding on: carried by the slug or object it is on, until that or the land under it is gone. */
 function clings(state: SlugsState, p: Proj): boolean {
   if (p.stuck === 'land') {
@@ -2057,6 +2455,7 @@ function clings(state: SlugsState, p: Proj): boolean {
 
 /** A borer inside the land: straight on, no gravity, cutting a hole, until its tunnel runs out or it meets a slug. */
 function stepBorer(state: SlugsState, p: Proj, live: boolean): ProjFate {
+  const W = widthOf(state.terrain);
   p.dig--;
   p.x += p.vx;
   p.y += p.vy;
@@ -2089,6 +2488,208 @@ function stepStone(state: SlugsState, p: Proj, live: boolean): ProjFate {
   if (live && p.dig === 0 && (projHitsLand(state.terrain, ix, iy + 6) || slugHitBy(state, p, ix, iy))) {
     explode(state, ix, iy, p.damage, p.crater, p.bias, p.kind);
     p.dig = STONE_GAP;
+  }
+  return 'flying';
+}
+
+/** A plughole that has landed: it gulps every PLUG_GAP ticks and bursts when its count runs out. */
+function stepPlug(state: SlugsState, p: Proj, live: boolean): ProjFate {
+  const t = state.terrain;
+  if (px(p.y) > state.water) {
+    if (live) state.events.push({ k: 'splash', x: px(p.x), big: false });
+    return 'gone';
+  }
+  // With the land blown from under it, it drops onto the next and goes on working there.
+  if (projHitsLand(t, px(p.x), px(p.y) + 1)) p.vy = 0;
+  else {
+    p.vy = Math.min(SPEED_CAP, p.vy + gravity(state));
+    for (let k = Math.max(1, px(p.vy)); k > 0 && !projHitsLand(t, px(p.x), px(p.y) + 1); k--) p.y += ONE;
+  }
+  p.dig--;
+  if (p.dig <= 0) return 'boom';
+  if (live && p.dig % PLUG_GAP === 0) gulp(state, px(p.x), px(p.y));
+  return 'flying';
+}
+
+/** Where a geyser picked at (x, y) comes up: on the land under the point, or on top of the land the point is in. */
+function geyser(state: SlugsState, slug: Slug, x: number, y: number): void {
+  const t = state.terrain;
+  let top = y;
+  if (solidAt(t, x, top)) while (top > 0 && solidAt(t, x, top)) top--;
+  else while (top < state.water && !solidAt(t, x, top + 1)) top++;
+  state.projs.push(newProj(state.nextId++, 'geyser', x, top, 0, 0, slug.id, { fuse: -1, damage: 0, crater: 0, bias: 0 }));
+  state.events.push({ k: 'fire', w: 'geyser', x, y: top }, { k: 'geyser', x, y: top, spout: false });
+}
+
+/**
+ * A geyser: GEYSER_RUMBLE ticks of warning, then GEYSER_SPOUT of lifting whatever is over the vent. A slug in the
+ * column rises at a steady speed and drifts off its side, so it leaves the top of the column with that speed and
+ * comes down beside it.
+ */
+function stepGeyser(state: SlugsState, p: Proj, live: boolean): ProjFate {
+  if (p.age > GEYSER_RUMBLE + GEYSER_SPOUT) return 'gone';
+  if (p.age <= GEYSER_RUMBLE || !live) return 'flying';
+  const x = px(p.x);
+  const top = px(p.y);
+  if (p.age === GEYSER_RUMBLE + 1) {
+    carve(state.terrain, x, top, GEYSER_VENT);
+    state.events.push(
+      { k: 'land', x0: x - GEYSER_VENT, y0: top - GEYSER_VENT, x1: x + GEYSER_VENT, y1: top + GEYSER_VENT },
+      { k: 'geyser', x, y: top, spout: true },
+    );
+  }
+  const over = (bx: number, foot: number, halfW: number) =>
+    Math.abs(bx - x) <= GEYSER_HALF + halfW && foot >= top - GEYSER_HIGH && foot <= top + GEYSER_VENT;
+  for (const slug of state.slugs) {
+    if (!slug.alive || !over(px(slug.x), px(slug.y) + SLUG_HALF_H, BUILD[slug.build].halfW)) continue;
+    const lift = -Math.trunc((GEYSER_LIFT * BUILD[slug.build].thrown) / 100);
+    if (slug.vy <= lift) continue;
+    knock(slug, 0, 0, true);
+    slug.vy = lift;
+    slug.vx = (px(slug.x) < x ? -1 : 1) * GEYSER_SPILL;
+  }
+  for (const b of [...state.projs.filter(loose), ...state.objs.filter((o) => o.kind !== 'barrel')]) {
+    if (!over(px(b.x), px(b.y), 0) || b.vy <= -GEYSER_LIFT) continue;
+    b.vy = -GEYSER_LIFT;
+    b.rest = false;
+    if ('chute' in b) b.chute = false;
+  }
+  return 'flying';
+}
+
+/** A speed along a heading of any whole number of degrees, measured as an aim is: up from level, towards `facing`. */
+function headingVector(facing: number, heading: number, speed: number): { vx: number; vy: number } {
+  const h = ((((heading + 180) % 360) + 360) % 360) - 180;
+  const sin = h > 90 ? sinDeg(180 - h) : h < -90 ? -sinDeg(180 + h) : sinDeg(h);
+  const cos = Math.abs(h) > 90 ? -cosDeg(180 - Math.abs(h)) : cosDeg(h);
+  return { vx: Math.trunc(facing * cos * (speed / ONE)), vy: -Math.trunc(sin * (speed / ONE)) };
+}
+
+/**
+ * A boomerang: its heading turns RANG_TURN degrees a tick, upward first, so it loops and comes back. Its speed
+ * comes from the throw and its age alone, never added up, so no rounding builds over a loop. It hits the first slug
+ * or barrel it meets, is caught by its thrower, and stops in land; after RANG_LOOP ticks it drops.
+ */
+function stepRang(state: SlugsState, p: Proj, live: boolean): ProjFate {
+  const t = state.terrain;
+  const W = widthOf(t);
+  if (p.hops === 0 && p.age > RANG_LOOP) p.hops = 1;
+  if (p.hops === 0) {
+    const v = headingVector(p.dir, p.tx + p.age * RANG_TURN, p.ty);
+    p.vx = v.vx;
+    p.vy = v.vy;
+  } else {
+    p.vy = Math.min(SPEED_CAP, p.vy + gravity(state));
+  }
+  const steps = Math.max(1, Math.ceil(Math.max(Math.abs(p.vx), Math.abs(p.vy)) / ONE));
+  const x0 = p.x;
+  const y0 = p.y;
+  const owner = state.slugs[p.owner];
+  for (let i = 1; i <= steps; i++) {
+    const nx = x0 + Math.trunc((p.vx * i) / steps);
+    const ny = y0 + Math.trunc((p.vy * i) / steps);
+    const ix = px(nx);
+    const iy = px(ny);
+    if (iy > state.water) {
+      if (live) state.events.push({ k: 'splash', x: ix, big: false });
+      return 'gone';
+    }
+    if (ix < -600 || ix > W + 600) return 'gone';
+    if (!p.free && owner && !onBody(owner, ix, iy, 2)) p.free = true;
+    if (p.hops === 0) {
+      if (p.free && owner && owner.alive && onBody(owner, ix, iy, 3)) {
+        if (live) {
+          const ammo = state.teams[owner.team].ammo;
+          if (ammo.boomerang >= 0) ammo.boomerang++;
+          state.events.push({ k: 'catch', id: owner.id, x: ix, y: iy });
+        }
+        return 'gone';
+      }
+      if (slugHitBy(state, p, ix, iy) || barrelAt(state, ix, iy)?.kind === 'barrel') {
+        p.x = nx;
+        p.y = ny;
+        return 'boom';
+      }
+    }
+    if (projHitsLand(t, ix, iy)) {
+      if (live) state.events.push({ k: 'bounce', x: ix, y: iy });
+      return 'gone';
+    }
+    p.x = nx;
+    p.y = ny;
+  }
+  return 'flying';
+}
+
+/** A boomerang meeting a slug or barrel: a blow along its flight, and it drops from there. */
+function rangHit(state: SlugsState, p: Proj, x: number, y: number): void {
+  const slug = slugHitBy(state, p, x, y);
+  if (slug) {
+    const u = unitTo(0, 0, Math.trunc(p.vx / 256), Math.trunc(p.vy / 256));
+    state.events.push({ k: 'blow', w: 'boomerang', id: slug.id });
+    // Always some lift, or a slug struck level along the ground is pushed into it and goes nowhere.
+    knock(slug, Math.trunc((u.ux * RANG_KNOCK) / ONE), Math.trunc((u.uy * RANG_KNOCK) / ONE) - 2 * ONE, true);
+    hurt(state, slug, state.boost & BOOST.double ? 2 * p.damage : p.damage);
+  } else {
+    const o = barrelAt(state, x, y);
+    if (o?.kind === 'barrel') o.hp -= p.damage;
+  }
+  const dropped = newProj(state.nextId++, 'boomerang', x, y, -Math.trunc(p.vx / 4), -ONE, p.owner, { fuse: -1, damage: 0, crater: 0, bias: 0 });
+  dropped.hops = 1;
+  dropped.free = true;
+  dropped.dir = p.dir;
+  state.projs.push(dropped);
+}
+
+/** A marble: straight on with no gravity, glancing off land at its full speed until its bounces are used up. */
+function stepMarble(state: SlugsState, p: Proj, live: boolean): ProjFate {
+  const t = state.terrain;
+  const W = widthOf(t);
+  if (p.age > MARBLE_LIFE) return 'gone';
+  const steps = Math.max(1, Math.ceil(Math.max(Math.abs(p.vx), Math.abs(p.vy)) / ONE));
+  const x0 = p.x;
+  const y0 = p.y;
+  const owner = state.slugs[p.owner];
+  for (let i = 1; i <= steps; i++) {
+    const nx = x0 + Math.trunc((p.vx * i) / steps);
+    const ny = y0 + Math.trunc((p.vy * i) / steps);
+    const ix = px(nx);
+    const iy = px(ny);
+    if (iy > state.water) {
+      if (live) state.events.push({ k: 'splash', x: ix, big: false });
+      return 'gone';
+    }
+    if (ix < -40 || ix > W + 40 || iy < -400) return 'gone';
+    if (!p.free && owner && !onBody(owner, ix, iy, 2)) p.free = true;
+    const target = slugHitBy(state, p, ix, iy);
+    if (target || barrelAt(state, ix, iy)) {
+      // Into the body it hit, so its 30 is the whole of it rather than the blast's edge.
+      p.x = target ? target.x : nx;
+      p.y = target ? bodyY(target) * ONE : ny;
+      return 'boom';
+    }
+    if (projHitsLand(t, ix, iy)) {
+      const n = normalAt(t, px(p.x), px(p.y));
+      // Land is met a couple of px early; leaving it, the marble is let through that margin rather than turned back into it.
+      if (p.vx * n.nx + p.vy * n.ny < 0 || solidAt(t, ix, iy)) {
+        if (p.hops >= MARBLE_BOUNCES) {
+          if (live) state.events.push({ k: 'bounce', x: ix, y: iy });
+          return 'gone';
+        }
+        p.hops++;
+        if (reflect(p, n.nx, n.ny, ONE, ONE) === 0) {
+          p.vx = -p.vx;
+          p.vy = -p.vy;
+        }
+        const u = unitTo(0, 0, Math.trunc(p.vx / 256), Math.trunc(p.vy / 256));
+        p.vx = Math.trunc((u.ux * MARBLE_SPEED) / ONE);
+        p.vy = Math.trunc((u.uy * MARBLE_SPEED) / ONE);
+        if (live) state.events.push({ k: 'bounce', x: ix, y: iy });
+        return 'flying';
+      }
+    }
+    p.x = nx;
+    p.y = ny;
   }
   return 'flying';
 }
@@ -2172,6 +2773,14 @@ function stepSnail(state: SlugsState, p: Proj, live: boolean): ProjFate {
 function goOff(state: SlugsState, p: Proj): void {
   const x = px(p.x);
   const y = px(p.y);
+  if (p.kind === 'mudpie') {
+    lump(state, x, y);
+    return;
+  }
+  if (p.kind === 'boomerang') {
+    rangHit(state, p, x, y);
+    return;
+  }
   if (p.kind === 'puffball') {
     puff(state, x, y);
     return;
@@ -2181,6 +2790,21 @@ function goOff(state: SlugsState, p: Proj): void {
     return;
   }
   explode(state, x, y, p.damage, p.crater, p.bias, p.kind);
+  if (p.kind === 'bathtub') {
+    wash(state, x, y);
+    return;
+  }
+  if ((p.kind === 'conker' || p.kind === 'conkerhalf') && p.hops < CONKER_CRACKS) {
+    // Each half leaps out of the crack its other half's blast has just dug, one each way.
+    for (const side of [-1, 1]) {
+      const half = newProj(state.nextId++, 'conkerhalf', x, y - 6, side * CONKER_SPLIT, -CONKER_POP + p.hops * ONE, p.owner, {
+        fuse: -1, damage: p.damage, crater: p.crater, bias: p.bias, life: BIT_LIFE,
+      });
+      half.hops = p.hops + 1;
+      state.projs.push(half);
+    }
+    return;
+  }
   const spray = (n: number, kind: ProjKind, o: { fuse: number; damage: number; crater: number; bias: number; bounce: number; life: number }) => {
     for (let i = 0; i < n; i++) {
       const vx = (randInt(state, 9) - 4) * Math.trunc(ONE * 0.9);
@@ -2206,7 +2830,7 @@ function newProj(
   o: { fuse: number; damage: number; crater: number; bias: number; wind?: boolean; bounce?: number; life?: number }
 ): Proj {
   return {
-    id, kind, x: x * ONE, y: y * ONE, vx, vy, owner, free: kind === 'bit' || kind === 'missile' || kind === 'hailstone' || kind === 'seed' || kind === 'stone',
+    id, kind, x: x * ONE, y: y * ONE, vx, vy, owner, free: kind === 'bit' || kind === 'missile' || kind === 'hailstone' || kind === 'seed' || kind === 'stone' || kind === 'conkerhalf',
     fuse: o.fuse, damage: o.damage, crater: o.crater, bias: o.bias, wind: o.wind ?? false, bounce: o.bounce ?? 0, rest: false,
     age: 0, life: o.life ?? -1, stuck: null, on: -1, tx: 0, ty: 0, dir: 1, dig: 0, hops: 0,
   };
@@ -2215,6 +2839,7 @@ function newProj(
 const LAUNCHED: Partial<Record<WeaponId, ProjKind>> = {
   bazooka: 'shell', homing: 'homing', mortar: 'mortar', grenade: 'grenade', cluster: 'cluster', seedpod: 'pod', jar: 'jar', borer: 'borer',
   sticky: 'sticky', puffball: 'puffball', salt: 'salt',
+  conker: 'conker', plughole: 'plughole', mudpie: 'mudpie', boomerang: 'boomerang', marble: 'marble', skimmer: 'skimmer',
 };
 
 /** The projectile a charged or aimed weapon leaves the slug as. */
@@ -2222,7 +2847,8 @@ function launch(
   id: number, w: WeaponId, slug: Slug, facing: 1 | -1, aim: number, power: number, fuse: number, high: boolean, mark: { x: number; y: number } | null
 ): Proj {
   const spec = WEAPON[w];
-  const speed = spec.use === 'shot' ? FULL_SPEED : Math.trunc((FULL_SPEED * Math.max(1, power)) / CHARGE_TICKS);
+  const top = w === 'boomerang' ? RANG_TOP : FULL_SPEED;
+  const speed = w === 'marble' ? MARBLE_SPEED : spec.use === 'shot' ? FULL_SPEED : Math.trunc((top * Math.max(1, power)) / CHARGE_TICKS);
   const { vx, vy } = aimVector(facing, aim, speed);
   const ax = px(slug.x) + Math.trunc((facing * cosDeg(aim) * 8) / ONE);
   const ay = px(slug.y) - 2 - Math.trunc((sinDeg(aim) * 8) / ONE);
@@ -2240,12 +2866,18 @@ function launch(
     p.tx = mark.x;
     p.ty = mark.y;
   }
+  if (w === 'boomerang') {
+    p.tx = aim;
+    p.ty = speed;
+    p.dir = facing;
+  }
   return p;
 }
 
 // --- Objects ---
 
 function stepObj(state: SlugsState, o: Obj): boolean {
+  const W = widthOf(state.terrain);
   const t = state.terrain;
   // Water risen over something lying still takes it, as it would if it fell in.
   if (px(o.y) > state.water) {
@@ -2455,10 +3087,16 @@ export function fallDamage(impact: number): number {
 }
 
 function land(state: SlugsState, slug: Slug, impact: number): void {
+  // Coming down on a spring pad is no landing: it takes the fall and throws the slug again.
+  const pad = springUnder(state, slug);
+  if (pad) {
+    spring(state, slug, pad);
+    return;
+  }
   // A thrown slug's landing hurts too, as with the source's v3.8 option: without it a blast that
   // flings a slug across the map costs no more than one that nudges it.
-  if (impact > FALL_SAFE) {
-    const dmg = fallDamage(impact);
+  if (impact > FALL_SAFE && state.opts.falls > 0) {
+    const dmg = Math.trunc((fallDamage(impact) * state.opts.falls) / 100);
     state.events.push({ k: 'fall', id: slug.id, dmg });
     hurt(state, slug, dmg);
   }
@@ -2583,6 +3221,9 @@ function stepSlug(state: SlugsState, slug: Slug): void {
     case 'zip':
       stepZip(state, slug);
       return;
+    case 'climb':
+      stepClimb(state, slug);
+      return;
   }
 }
 
@@ -2652,6 +3293,7 @@ function tooSteep(t: Uint8Array, x: number, y: number, dir: number, climb: numbe
  * `climb` px. False if the way is blocked. Walks (or slides) off a ledge into the air.
  */
 function stepAlong(state: SlugsState, slug: Slug, dir: number, climb: number, keepSpeed: boolean): boolean {
+  const W = widthOf(state.terrain);
   const t = state.terrain;
   const x = px(slug.x) + dir;
   const y = px(slug.y);
@@ -2949,7 +3591,8 @@ function zipGapShare(t: Uint8Array, z: Zip): number {
  * state's generator.
  */
 export function stringZips(t: Uint8Array, water: number, seed: number): Zip[] {
-  const spots = standingSpots(t, water);
+  // No post on a bridge: its planks are not ground to plant one in.
+  const spots = standingSpots(t, water).filter((s) => !woodUnder(t, s));
   const lefts = spots.filter((s) => zipEdge(t, s, 1));
   const rights = spots.filter((s) => zipEdge(t, s, -1));
   const tries: { z: Zip; score: number }[] = [];
@@ -3140,6 +3783,594 @@ function zipTick(state: SlugsState): void {
   }
 }
 
+// --- Fixtures ---
+//
+// Ours; the source has none. With the Fixtures option on, the land is dressed when it is made: plank
+// bridges across gaps and jetties off ledges, laid into the land itself as WOOD; cords, which are ropes
+// hung from ledges to climb (named apart from the rope a slug fires); and spring pads lying on the
+// ground. All are found from the land and a hash of the seed, never the state's generator, so every
+// client dresses the same land the same way and a match without fixtures draws the numbers it always did.
+
+/** Terrain value for a bridge's planks: solid, and broken by a blast as soil is. */
+export const WOOD = 4;
+
+/** Bridges (jetties among them), cords and spring pads on a regular field at each setting; other widths get them in proportion. Ours. */
+const FIXTURE_MOST = { some: { bridges: 2, cords: 3, springs: 2 }, lots: { bridges: 4, cords: 6, springs: 5 } } as const;
+const fixtureCount = (n: number, W: number) => Math.max(1, Math.trunc((n * W + FIELD_W.regular / 2) / FIELD_W.regular));
+/** Mixed into the seed for the fixtures' own hashes, so they do not follow the zip lines' choices. */
+const FIXTURE_SALT = 0x51ed27;
+
+/** Clear air a ledge needs above it to be walked: a slug's height and a little. */
+const LIP_HEAD = 22;
+/** Nothing this far below a ledge's top, in the columns just past it, makes its end a drop. */
+const LIP_DROP = 28;
+
+/** The end of a ledge: the last column of ground a slug can walk before a drop towards `dir`. `y` is the ground's top row there. */
+interface Lip {
+  x: number;
+  y: number;
+  dir: 1 | -1;
+}
+
+function findLips(t: Uint8Array, water: number): Lip[] {
+  const W = widthOf(t);
+  const lips: Lip[] = [];
+  const open = (x: number, y0: number, y1: number) => {
+    for (let y = y0; y <= y1; y++) if (solidAt(t, x, y)) return false;
+    return true;
+  };
+  for (let x = 16; x < W - 16; x++) {
+    for (let y = LIP_HEAD + 8; y < water - 24; y++) {
+      if (t[y * W + x] === 0 || t[(y - 1) * W + x] !== 0 || !open(x, y - LIP_HEAD, y - 2)) continue;
+      for (const dir of [1, -1] as const) {
+        let drop = true;
+        for (let k = 1; k <= 3 && drop; k++) drop = open(x + dir * k, y - LIP_HEAD, y + LIP_DROP);
+        // Ground behind it at about its own height, or it is a spike and no ledge.
+        if (drop && solidAt(t, x - dir * 6, y + 3) && open(x - dir * 6, y - LIP_HEAD, y - 4)) lips.push({ x, y, dir });
+      }
+    }
+  }
+  return lips;
+}
+
+/** Whether a slug standing at `s` has a bridge's planks under its feet. */
+function woodUnder(t: Uint8Array, s: Spot): boolean {
+  const W = widthOf(t);
+  for (let dx = -SLUG_HALF_W; dx <= SLUG_HALF_W; dx++) {
+    for (let dy = 0; dy <= STEP_PX; dy++) if (t[(s.y + SLUG_HALF_H + dy) * W + s.x + dx] === WOOD) return true;
+  }
+  return false;
+}
+
+/** Whether a mine or barrel set down at `s` would lie on a bridge or at the foot of a cord. */
+const onFixture = (state: SlugsState, s: Spot) =>
+  woodUnder(state.terrain, s) || state.cords.some((c) => Math.abs(s.x - c.x) < 24 && s.y > c.y - 30 && s.y < c.y + c.len + 30);
+
+/**
+ * Whether a slug walks the ground from column `xa` to `xb`, starting with its feet at about row `foot`,
+ * step by step as stepAlong moves it, with no wall and no drop on the way.
+ */
+function walksAlong(t: Uint8Array, xa: number, xb: number, foot: number): boolean {
+  const dir = xb > xa ? 1 : -1;
+  const first = footAt(t, xa, foot - SLUG_HALF_H, STEP_PX);
+  if (!first || first.drop) return false;
+  let y = first.y;
+  for (let x = xa + dir; x !== xb + dir; x += dir) {
+    const at = footAt(t, x, y, STEP_PX);
+    if (!at || at.drop || tooSteep(t, x, y, dir, STEP_PX)) return false;
+    y = at.y;
+  }
+  return true;
+}
+
+// Bridges and jetties
+
+/** Across, in px, a bridge may span. */
+const BRIDGE_MIN = 60;
+const BRIDGE_MAX = 280;
+/** A jetty's shortest, px; a hash of the seed adds up to three planks. */
+const JETTY_MIN = 40;
+/** A plank's width along the deck, px: the drawing's, and the step a jetty's length is counted in. */
+export const BRIDGE_PLANK = 8;
+/** The deck's thickness, px, and how far an end is let into its ledge. */
+export const BRIDGE_THICK = 6;
+const BRIDGE_TUCK = 4;
+/** The steepest a deck runs from end to end, as px across per px of rise. With its sag it is still ground that holds (HOLD_SLOPE). */
+const BRIDGE_TILT = 6;
+/** The deck sags a px for every this many px of span, at its middle. */
+const BRIDGE_SAG_PER = 16;
+/** Air this deep under a deck is a gap worth bridging; most of a span must cross one. */
+const BRIDGE_GAP = 40;
+/** Decks nearer than this, across and (their ends' heights summed) up and down, crowd each other. */
+const BRIDGE_APART = 48;
+
+/** Planks laid into the land. Never changed in play: the land's WOOD is what a blast breaks. */
+export interface Bridge {
+  id: number;
+  /** A 'bridge' joins two ledges, (x0, y0) the left one's lip. A 'jetty' leaves the land at (x0, y0) and ends in the air at (x1, y1). */
+  kind: 'bridge' | 'jetty';
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+  /** How far the deck hangs below the straight line at its middle, px. */
+  sag: number;
+}
+
+/** The top row of a deck in column `x`, between its ends. The sag is a parabola. */
+export function bridgeY(b: Bridge, x: number): number {
+  const span = b.x1 - b.x0;
+  return b.y0 + Math.trunc(((b.y1 - b.y0) * (x - b.x0)) / span) + Math.trunc((4 * b.sag * (x - b.x0) * (b.x1 - x)) / (span * span));
+}
+
+/**
+ * Of the samples along a deck, how many (of 100) have air BRIDGE_GAP deep beneath them; -1 if the
+ * deck, or the room a slug needs to walk it, meets the land or comes too near the water.
+ */
+function deckGap(t: Uint8Array, b: Bridge, water: number): number {
+  const dir = b.x1 > b.x0 ? 1 : -1;
+  // A jetty's free end needs air past it too, or it is only a step onto the next ledge.
+  const past = b.kind === 'jetty' ? 12 : -1;
+  let gaps = 0;
+  let n = 0;
+  for (let k = 1; k <= Math.abs(b.x1 - b.x0) + past; k++) {
+    const x = b.x0 + dir * k;
+    const y = bridgeY(b, dir > 0 ? Math.min(x, b.x1) : Math.max(x, b.x1));
+    if (y + BRIDGE_THICK >= water - 10) return -1;
+    for (let r = y - LIP_HEAD; r <= y + BRIDGE_THICK; r++) if (solidAt(t, x, r)) return -1;
+    if (k % 4 !== 0) continue;
+    n++;
+    let empty = true;
+    for (let r = y + BRIDGE_THICK + 1; r <= y + BRIDGE_THICK + BRIDGE_GAP && empty; r++) empty = !solidAt(t, x, r);
+    if (empty) gaps++;
+  }
+  return n === 0 ? 0 : Math.trunc((gaps * 100) / n);
+}
+
+/** Lay a deck into the air of the land, an end on land let BRIDGE_TUCK into it. Returns the cells it took, to lift it again. */
+function layDeck(t: Uint8Array, b: Bridge): number[] {
+  const W = widthOf(t);
+  const lo = Math.min(b.x0, b.x1);
+  const hi = Math.max(b.x0, b.x1);
+  const landed = (x: number) => b.kind === 'bridge' || x === b.x0;
+  const cells: number[] = [];
+  for (let x = lo - (landed(lo) ? BRIDGE_TUCK : 0); x <= hi + (landed(hi) ? BRIDGE_TUCK : 0); x++) {
+    const y = bridgeY(b, Math.max(lo, Math.min(hi, x)));
+    for (let dy = 0; dy < BRIDGE_THICK; dy++) {
+      const i = (y + dy) * W + x;
+      if (t[i] !== 0) continue;
+      t[i] = WOOD;
+      cells.push(i);
+    }
+  }
+  return cells;
+}
+
+/** Whether a slug walks a deck from the ground at its landed end, or ends, to the other and back. */
+function deckWalks(t: Uint8Array, b: Bridge): boolean {
+  const dir = b.x1 > b.x0 ? 1 : -1;
+  const from = b.x0 - dir * 10;
+  // A jetty is walked to where a slug still has its whole foot on the planks.
+  const to = b.kind === 'bridge' ? b.x1 + dir * 10 : b.x1 - dir * (SLUG_HALF_W + 1);
+  return walksAlong(t, from, to, b.y0) && walksAlong(t, to, from, b.y1);
+}
+
+/**
+ * Lay up to `most` decks into the land and say where. Bridges first: pairs of lips facing each other
+ * across a gap, at heights a deck can join, the longer and the more of a gap the better, a hash of the
+ * seed breaking near ties so each seed of a map bridges its own. Where the land has fewer gaps than
+ * that, jetties off the lips with the deepest drops make up the number. Each is kept only if a slug
+ * walks it end to end.
+ */
+export function layBridges(t: Uint8Array, water: number, seed: number, most: number): Bridge[] {
+  const W = widthOf(t);
+  const lips = findLips(t, water);
+  const salt = seed ^ FIXTURE_SALT;
+  const tries: { b: Bridge; score: number }[] = [];
+  for (const a of lips) {
+    if (a.dir !== 1) continue;
+    for (const z of lips) {
+      const span = z.x - a.x;
+      if (z.dir !== -1 || span < BRIDGE_MIN || span > BRIDGE_MAX || Math.abs(z.y - a.y) * BRIDGE_TILT > span) continue;
+      const b: Bridge = { id: 0, kind: 'bridge', x0: a.x, y0: a.y, x1: z.x, y1: z.y, sag: Math.max(2, Math.trunc(span / BRIDGE_SAG_PER)) };
+      const gap = deckGap(t, b, water);
+      if (gap >= 70) tries.push({ b, score: 1000 + gap * 2 + span + (hash2(a.x, z.x, salt) % 160) });
+    }
+  }
+  for (const lip of lips) {
+    const len = JETTY_MIN + BRIDGE_PLANK * (hash2(lip.x, lip.y, salt) % 4);
+    const b: Bridge = { id: 0, kind: 'jetty', x0: lip.x, y0: lip.y, x1: lip.x + lip.dir * len, y1: lip.y, sag: 0 };
+    if (b.x1 < 24 || b.x1 >= W - 24 || deckGap(t, b, water) < 100) continue;
+    let depth = 0;
+    while (depth < 200 && lip.y + depth < water && !solidAt(t, b.x1, lip.y + BRIDGE_THICK + depth)) depth++;
+    // Under every bridge's score, so a jetty only makes up the number.
+    tries.push({ b, score: depth + (hash2(lip.y, lip.x, salt) % 100) });
+  }
+  tries.sort((p, q) => q.score - p.score || p.b.x0 - q.b.x0 || p.b.x1 - q.b.x1 || p.b.y0 - q.b.y0);
+  const chosen: Bridge[] = [];
+  for (let i = 0; i < tries.length && i < 600 && chosen.length < most; i++) {
+    const b = tries[i].b;
+    const lo = Math.min(b.x0, b.x1);
+    const hi = Math.max(b.x0, b.x1);
+    const crowded = chosen.some(
+      (c) => lo < Math.max(c.x0, c.x1) + BRIDGE_APART && Math.min(c.x0, c.x1) < hi + BRIDGE_APART && Math.abs(b.y0 + b.y1 - c.y0 - c.y1) < 4 * BRIDGE_APART
+    );
+    // Tested again here: a deck laid since may now stand in this one's way.
+    if (crowded || deckGap(t, b, water) < 0) continue;
+    const cells = layDeck(t, b);
+    if (!deckWalks(t, b)) {
+      for (const c of cells) t[c] = 0;
+      continue;
+    }
+    b.id = chosen.length;
+    chosen.push(b);
+  }
+  return chosen;
+}
+
+/** Dress a land just built with its bridges, before anyone is seated on it. */
+function dressLand(state: SlugsState, seed: number): void {
+  if (state.opts.fixtures === 'none') return;
+  const W = widthOf(state.terrain);
+  state.bridges = layBridges(state.terrain, state.water, seed, fixtureCount(FIXTURE_MOST[state.opts.fixtures].bridges, W));
+}
+
+// Cords
+//
+// A cord hangs from a peg at a ledge's lip down to just above the ground below. The active slug
+// walking into it, or jumping or falling into it, takes hold. Up and down climb; up at the top pulls
+// it onto the ledge, down at the bottom lets go. A fresh press of left or right, or a jump, lets go
+// with a hop that way. Held fine, the keys handle its weapon instead: up and down aim, left and right
+// turn. A blast across the cord cuts it there, and one that takes the ledge's lip drops it whole.
+
+/** The peg's tip above its ledge's top, and the cord's column out from the lip, px. */
+export const CORD_TIE = 20;
+export const CORD_OUT = 6;
+/** The highest a climber's centre comes, px below the tie: its feet 2 px above the ledge it steps onto. */
+const CORD_TOP = CORD_TIE - SLUG_HALF_H - 2;
+/** The cord ends this far above the ground, and a climber's centre stays this far above its end: together, where it stands. */
+const CORD_END = 4;
+/** From the ledge's top to the ground below, px, a cord may drop. */
+const CORD_DROP_MIN = 50;
+const CORD_DROP_MAX = 300;
+/** Cut shorter than this there is nothing left to hold, and the stub goes too. */
+const CORD_SHORT = 28;
+/** Hand over hand up, a tick, for a regular slug; twice that sliding down. */
+const CORD_CLIMB = ONE;
+/** Letting go sideways: about 30 px across, rising 13. */
+const CORD_HOP = { vx: Math.trunc(1.5 * ONE), vy: -Math.trunc(2.5 * ONE) };
+/** Ticks after letting go of a cord before it catches the same slug out of the air again, so a hop off it is a hop. */
+const CORD_REGRAB = 40;
+/** Cords closer than this across, where they hang at the same heights, are one too many. */
+const CORD_APART = 90;
+
+/** A rope to climb. (x, y) is the peg's tip, where it is tied; `len` px of it hang below, 0 once it has fallen. */
+export interface Cord {
+  id: number;
+  x: number;
+  y: number;
+  len: number;
+  /** The side of its ledge it hangs on: 1 off a lip facing right, -1 off one facing left. */
+  side: 1 | -1;
+  /** Tick its climber last let go. */
+  left: number;
+}
+
+/** A slug on a cord: `s` is its centre's distance below the tie, fixed point px. */
+export interface Grip {
+  cord: number;
+  slug: number;
+  s: number;
+  /** With the turn over it has given up on the ledge, and is on its way down. */
+  down: boolean;
+}
+
+/**
+ * The cords for a land: off lips with a clear drop to ground a slug can stand on, the longer first,
+ * a hash of the seed breaking near ties, clear of the zip lines and of each other.
+ */
+export function hangCords(t: Uint8Array, water: number, seed: number, most: number, zips: readonly Zip[]): Cord[] {
+  const tries: { c: Cord; score: number }[] = [];
+  for (const lip of findLips(t, water)) {
+    const x = lip.x + lip.dir * CORD_OUT;
+    // A climber's box slid down the cord's column from the top: it hangs clear all the way, and stands where it stops.
+    let y = lip.y - CORD_TIE + CORD_TOP;
+    if (!fits(t, x, y)) continue;
+    while (y - lip.y <= CORD_DROP_MAX && fits(t, x, y + 1)) y++;
+    const drop = y + SLUG_HALF_H - lip.y;
+    if (drop < CORD_DROP_MIN || drop > CORD_DROP_MAX || y + SLUG_HALF_H >= water - 16) continue;
+    const c: Cord = { id: 0, x, y: lip.y - CORD_TIE, len: y + SLUG_HALF_H - CORD_END - (lip.y - CORD_TIE), side: lip.dir, left: -CORD_REGRAB };
+    const tangled = zips.some(
+      (z) =>
+        (Math.abs(z.ax - lip.x) < 40 && Math.abs(z.ay + ZIP_POST - lip.y) < 60) || (Math.abs(z.bx - lip.x) < 40 && Math.abs(z.by + ZIP_POST - lip.y) < 60) ||
+        (x > z.ax && x < z.bx && Math.abs(px(zipPoint(z, Math.trunc(((x - z.ax) * ONE) / (z.bx - z.ax))).y) - c.y - c.len / 2) < c.len / 2 + 24)
+    );
+    if (!tangled) tries.push({ c, score: drop + (hash2(lip.x, lip.y, seed ^ FIXTURE_SALT) % 200) });
+  }
+  tries.sort((p, q) => q.score - p.score || p.c.x - q.c.x || p.c.y - q.c.y);
+  const chosen: Cord[] = [];
+  for (const { c } of tries) {
+    if (chosen.length >= most) break;
+    if (chosen.some((o) => Math.abs(o.x - c.x) < CORD_APART && c.y < o.y + o.len + 40 && o.y < c.y + c.len + 40)) continue;
+    c.id = chosen.length;
+    chosen.push(c);
+  }
+  return chosen;
+}
+
+/** Take hold of cord `c` at the slug's own height; not where it has no room to hang. */
+function catchCord(state: SlugsState, slug: Slug, c: Cord): boolean {
+  const s = Math.max(CORD_TOP, Math.min(c.len - CORD_END, px(slug.y) - c.y));
+  if (!fits(state.terrain, c.x, c.y + s)) return false;
+  state.grip = { cord: c.id, slug: slug.id, s: s * ONE, down: false };
+  slug.x = c.x * ONE;
+  slug.y = (c.y + s) * ONE;
+  slug.vx = slug.vy = 0;
+  slug.mode = 'climb';
+  slug.blown = false;
+  slug.walk = 0;
+  slug.still = 0;
+  state.events.push({ k: 'cord', id: slug.id, cord: c.id, on: true });
+  return true;
+}
+
+/** A walking slug that has just stepped into a cord's column takes hold of it. One that starts in the column and walks away does not. */
+function walkOntoCord(state: SlugsState, slug: Slug): boolean {
+  if (state.grip) return false;
+  const x = px(slug.x);
+  const y = px(slug.y);
+  const c = state.cords.find((q) => q.len > 0 && q.x === x && y >= q.y + CORD_TOP - 4 && y <= q.y + q.len + CORD_END);
+  return c !== undefined && catchCord(state, slug, c);
+}
+
+function dropGrip(state: SlugsState, slug: Slug): void {
+  const grip = state.grip as Grip;
+  state.cords[grip.cord].left = state.tick;
+  state.grip = null;
+  slug.blown = false;
+  slug.vx = slug.vy = 0;
+  state.events.push({ k: 'cord', id: slug.id, cord: grip.cord, on: false });
+}
+
+/** Off the cord: standing, where its feet are on the ground; else dropping, with a hop towards `dir` if it has one. */
+function leaveCord(state: SlugsState, slug: Slug, dir: number): void {
+  dropGrip(state, slug);
+  if (grounded(state.terrain, px(slug.x), px(slug.y))) {
+    slug.mode = 'stand';
+    return;
+  }
+  slug.mode = 'air';
+  if (dir !== 0) {
+    slug.vx = dir * CORD_HOP.vx;
+    slug.vy = CORD_HOP.vy;
+  }
+}
+
+/** Off the top of a cord onto its ledge, standing just inside the lip. False if the ledge has no room for it. */
+function mountLedge(state: SlugsState, slug: Slug, c: Cord): boolean {
+  const x = c.x - c.side * (CORD_OUT + 2);
+  const foot = footAt(state.terrain, x, px(slug.y), STEP_PX, barrelsFor(state, slug));
+  if (!foot || foot.drop) return false;
+  dropGrip(state, slug);
+  // Walked straight back off the lip, it catches the cord again.
+  c.left = state.tick - CORD_REGRAB;
+  slug.x = x * ONE;
+  slug.y = foot.y * ONE;
+  slug.facing = c.side === 1 ? -1 : 1;
+  slug.mode = 'stand';
+  return true;
+}
+
+/** Move a climber `d` along its cord, down for positive, between the top and the cord's end. False if it did not move. */
+function moveGrip(state: SlugsState, slug: Slug, d: number): boolean {
+  const grip = state.grip as Grip;
+  const c = state.cords[grip.cord];
+  const s = Math.max(CORD_TOP * ONE, Math.min((c.len - CORD_END) * ONE, grip.s + d));
+  // Land in the way (a girder laid across the cord): it goes no further.
+  if (s === grip.s || !fits(state.terrain, c.x, c.y + px(s))) return false;
+  grip.s = s;
+  slug.y = c.y * ONE + s;
+  slug.still = 0;
+  return true;
+}
+
+/** The keys of a slug on a cord. True once it is off it. */
+function climbKeys(state: SlugsState, slug: Slug, keys: number, pressed: number, canFire: boolean): boolean {
+  const grip = state.grip as Grip;
+  const c = state.cords[grip.cord];
+  if (state.charging) return false;
+  if (pressed & KEY.fire && !(canFire && usableAloft(state.weapon))) {
+    leaveCord(state, slug, 0);
+    return true;
+  }
+  if (keys & KEY.fine) {
+    if (keys & KEY.left) slug.facing = -1;
+    if (keys & KEY.right) slug.facing = 1;
+    return false;
+  }
+  const dir = pressed & KEY.left ? -1 : pressed & KEY.right ? 1 : 0;
+  if (dir !== 0) {
+    slug.facing = dir;
+    leaveCord(state, slug, dir);
+    return true;
+  }
+  const rate = Math.trunc((CORD_CLIMB * BUILD[slug.build].walk) / 100) * (state.boost & BOOST.fastwalk ? 2 : 1);
+  if (keys & KEY.up) {
+    if (grip.s <= CORD_TOP * ONE) return mountLedge(state, slug, c);
+    moveGrip(state, slug, -rate);
+  } else if (keys & KEY.down) {
+    if (grip.s >= (c.len - CORD_END) * ONE) {
+      leaveCord(state, slug, 0);
+      return true;
+    }
+    moveGrip(state, slug, 2 * rate);
+  }
+  return false;
+}
+
+function stepClimb(state: SlugsState, slug: Slug): void {
+  const grip = state.grip;
+  if (!grip || grip.slug !== slug.id) {
+    slug.mode = 'air';
+    return;
+  }
+  const c = state.cords[grip.cord];
+  // Cut above it, or fallen whole.
+  if (grip.s > (c.len - CORD_END) * ONE) {
+    leaveCord(state, slug, 0);
+    return;
+  }
+  if (state.phase === 'turn' || state.phase === 'retreat') return;
+  // With nobody at the keys (the turn is over), it gets off at the nearer end: up onto the ledge, or down to the ground.
+  if (!grip.down && grip.s * 2 < c.len * ONE) {
+    if (grip.s <= CORD_TOP * ONE ? mountLedge(state, slug, c) : moveGrip(state, slug, -CORD_CLIMB)) return;
+    grip.down = true;
+  }
+  if (!moveGrip(state, slug, 2 * CORD_CLIMB)) leaveCord(state, slug, 0);
+}
+
+/** Cut cord `c` at row `y`: what hangs below comes away, and a stub too short to hold goes with it. */
+function cutCord(state: SlugsState, c: Cord, y: number): void {
+  const kept = y - c.y < CORD_SHORT ? 0 : y - c.y;
+  state.events.push({ k: 'cordcut', cord: c.id, y: c.y + kept, len: c.len - kept });
+  c.len = kept;
+}
+
+/** A blast cuts any cord it reaches, at the highest point it reaches. */
+function cutCords(state: SlugsState, x: number, y: number, r: number): void {
+  for (const c of state.cords) {
+    const dx = Math.abs(c.x - x);
+    if (c.len === 0 || dx > r) continue;
+    const reach = isqrt(r * r - dx * dx);
+    if (y + reach < c.y || y - reach > c.y + c.len) continue;
+    cutCord(state, c, Math.max(c.y, y - reach));
+  }
+}
+
+/**
+ * Once a tick, after the slugs move: a cord whose lip has gone falls whole; a climber something else
+ * took off its cord (a blast, the water) is let go of; and the active slug catches a cord it jumps or
+ * falls into.
+ */
+function cordTick(state: SlugsState): void {
+  for (const c of state.cords) {
+    if (c.len > 0 && !zipFooted(state.terrain, c.x - c.side * CORD_OUT, c.y + CORD_TIE)) cutCord(state, c, c.y);
+  }
+  if (state.grip && state.slugs[state.grip.slug].mode !== 'climb') {
+    state.cords[state.grip.cord].left = state.tick;
+    state.events.push({ k: 'cord', id: state.grip.slug, cord: state.grip.cord, on: false });
+    state.grip = null;
+  }
+  if (state.grip || (state.phase !== 'turn' && state.phase !== 'retreat')) return;
+  const slug = state.slugs[state.active];
+  if (!slug || !slug.alive || slug.blown || slug.mode !== 'air') return;
+  const x1 = px(slug.x);
+  const x0 = px(slug.x - slug.vx);
+  const y = px(slug.y);
+  for (const c of state.cords) {
+    if (c.len === 0 || state.tick - c.left < CORD_REGRAB || c.x < Math.min(x0, x1) || c.x > Math.max(x0, x1)) continue;
+    if (y >= c.y + CORD_TOP - SLUG_HALF_H && y <= c.y + c.len + CORD_END && catchCord(state, slug, c)) return;
+  }
+}
+
+// Spring pads
+
+/** A slug leaves a pad at this speed up, whatever it came down at: it rises about 117 px, and lands again unhurt at the pad's height (under FALL_SAFE). */
+const SPRING_UP = Math.trunc(7.5 * ONE);
+/** And this fast the way it faces, which carries it off the pad: about 60 px by the time it is level again. */
+const SPRING_ALONG = ONE;
+/** A grenade or anything else that bounces leaves a pad at this speed up. */
+const SPRING_SHOT = Math.trunc(6.5 * ONE);
+/**
+ * Ticks of a turn, with nothing lying on it, before a pad throws again: longer than a flight straight up and down
+ * (63 ticks), so a slug or a jar that comes back down onto it stays down, and no turn waits on a bounce for ever.
+ */
+const SPRING_REARM = 75;
+/** Clear air a pad is given above it, px, when it is laid. */
+const SPRING_ROOM = 110;
+
+const overPad = (o: Obj, x: number, foot: number) => Math.abs(px(o.x) - x) <= SPRING_HALF.w && Math.abs(px(o.y) + SPRING_HALF.h - foot) <= 4;
+
+/** The pad under a slug's feet that is ready to throw it, if there is one. */
+function springUnder(state: SlugsState, slug: Slug): Obj | undefined {
+  return state.objs.find((o) => o.kind === 'spring' && o.rest && o.arm === 0 && overPad(o, px(slug.x), px(slug.y) + SLUG_HALF_H));
+}
+
+/** Throw a slug off a pad: up, and a little the way it faces. No damage, and it steers as after a jump unless a blast threw it there. */
+function spring(state: SlugsState, slug: Slug, pad: Obj): void {
+  slug.vx = slug.facing * SPRING_ALONG;
+  slug.vy = -SPRING_UP;
+  slug.mode = 'air';
+  slug.walk = 0;
+  slug.still = 0;
+  slug.slid = 0;
+  pad.arm = SPRING_REARM;
+  state.events.push({ k: 'spring', id: pad.id, x: px(pad.x), y: px(pad.y) });
+}
+
+/**
+ * Lay the spring pads: on ground that holds, with room to be thrown up into, clear of the slugs, the
+ * zip posts, the bridges, the cords and each other. A pad with higher ground beside it that only a
+ * spring reaches is taken first, a hash of the seed choosing among the rest.
+ */
+function laySprings(state: SlugsState, spots: readonly Spot[]): void {
+  if (state.opts.fixtures === 'none') return;
+  const t = state.terrain;
+  const most = fixtureCount(FIXTURE_MOST[state.opts.fixtures].springs, widthOf(t));
+  const apart = (s: Spot, x: number, y: number) => Math.abs(x - s.x) + Math.abs(y - s.y);
+  const tries: { s: Spot; score: number }[] = [];
+  for (const s of spots) {
+    if (!boxFree(t, s.x, s.y - SPRING_ROOM / 2, SLUG_HALF_W, SPRING_ROOM / 2) || onFixture(state, s)) continue;
+    if (state.slugs.some((g) => apart(s, px(g.x), px(g.y)) < 40)) continue;
+    if (state.zips.some((z) => apart(s, z.ax, z.ay) < 48 || apart(s, z.bx, z.by) < 48)) continue;
+    // Higher than a jump reaches and lower than the pad throws, a short way to either side.
+    const lifts = spots.some((q) => Math.abs(q.x - s.x) >= 14 && Math.abs(q.x - s.x) <= 80 && s.y - q.y >= 36 && s.y - q.y <= 105);
+    tries.push({ s, score: (lifts ? 1000 : 0) + (hash2(s.x, s.y, state.seed ^ FIXTURE_SALT) % 500) });
+  }
+  tries.sort((p, q) => q.score - p.score || p.s.x - q.s.x || p.s.y - q.s.y);
+  const laid: Spot[] = [];
+  for (const { s } of tries) {
+    if (laid.length >= most) break;
+    if (laid.some((o) => apart(s, o.x, o.y) < 160)) continue;
+    laid.push(s);
+    state.objs.push(newObj(state, 'spring', s.x, s.y + SLUG_HALF_H - SPRING_HALF.h, 0));
+  }
+}
+
+/**
+ * Once a tick: a pad lying still throws the slug that walks or slides onto it (one coming down on it
+ * is thrown as it lands, see land) and the grenade that rolls or drops onto it, then waits out
+ * SPRING_REARM with nothing on it before it throws again.
+ */
+function springTick(state: SlugsState): void {
+  for (const o of state.objs) {
+    if (o.kind !== 'spring' || !o.rest) continue;
+    let on = false;
+    for (const slug of state.slugs) {
+      if (!slug.alive || slug.mode === 'air' || !overPad(o, px(slug.x), px(slug.y) + SLUG_HALF_H)) continue;
+      on = true;
+      if (o.arm === 0 && (slug.mode === 'stand' || slug.mode === 'slide')) spring(state, slug, o);
+    }
+    for (const p of state.projs) {
+      if (!loose(p) || p.bounce === 0 || Math.abs(px(p.x) - px(o.x)) > SPRING_HALF.w + 2) continue;
+      if (px(p.y) < px(o.y) - SPRING_HALF.h - 5 || px(p.y) > px(o.y) + SPRING_HALF.h) continue;
+      on = true;
+      if (o.arm !== 0) continue;
+      p.vy = -SPRING_SHOT;
+      p.rest = false;
+      o.arm = SPRING_REARM;
+      state.events.push({ k: 'spring', id: o.id, x: px(o.x), y: px(o.y) });
+    }
+    // Only while a turn's clock runs: with the turn over a pad throws once and no more, so a slug that slides back onto one cannot keep the land from settling.
+    if (!on && o.arm > 0 && (state.phase === 'turn' || state.phase === 'retreat')) o.arm--;
+  }
+}
+
+function fixtureTick(state: SlugsState): void {
+  cordTick(state);
+  springTick(state);
+}
+
 // --- The active slug's controls ---
 
 /** Spend the turn's attack: retreat time from now. A shot that hurt its own slug has already ended the turn, and that stands. */
@@ -3176,7 +4407,10 @@ function fire(state: SlugsState, slug: Slug): void {
       if (state.shotsLeft > 0) return;
       break;
     case 'longshot':
-      bullet(state, slug, slug.aim, LONG_RANGE, w);
+      bullet(state, slug, slug.aim, longRange(state.terrain), w);
+      break;
+    case 'harpoon':
+      harpoon(state, slug);
       break;
     case 'handgun':
     case 'machinegun':
@@ -3244,13 +4478,14 @@ function fire(state: SlugsState, slug: Slug): void {
 }
 
 /** How far a gun's straight shot reaches, px. */
-export const shotRange = (w: WeaponId) => (w === 'longshot' ? LONG_RANGE : SHOT_RANGE);
+export const shotRange = (state: SlugsState, w: WeaponId) => (w === 'longshot' ? longRange(state.terrain) : w === 'harpoon' ? HARPOON_REACH : SHOT_RANGE);
 
 /**
  * Where a straight shot from `slug` along `aim` stops, in px: at the first slug, barrel, crate or land on the
  * line ('hit'), in the water, or where it leaves the map or runs out of range. The laser sight draws this same line.
  */
 export function shotEnd(state: SlugsState, slug: Slug, aim: number, range: number) {
+  const W = widthOf(state.terrain);
   const x0 = px(slug.x);
   const y0 = px(slug.y) - 2;
   const dx = slug.facing * cosDeg(aim);
@@ -3312,6 +4547,7 @@ function blow(state: SlugsState, slug: Slug, w: WeaponId): void {
 
 /** One tick of a gun's burst or a dig tool. Fire stops a dig early. */
 function stepUsing(state: SlugsState, slug: Slug, keys: number, pressed: number): void {
+  const W = widthOf(state.terrain);
   const using = state.using as Using;
   const spec = WEAPON[using.w];
   const burst = BURST[using.w];
@@ -3379,11 +4615,20 @@ function stepUsing(state: SlugsState, slug: Slug, keys: number, pressed: number)
 
 /** Fire a 'target' weapon at a point. False if the point cannot take it, which spends nothing. */
 function fireAtPoint(state: SlugsState, slug: Slug, w: WeaponId, x: number, y: number): boolean {
+  const W = widthOf(state.terrain);
   const team = state.teams[slug.team];
   if (w === 'airstrike') {
     strike(state, slug, Math.max(0, Math.min(W - 1, x)), Math.max(0, Math.min(state.water, y)));
   } else if (w === 'hail') {
     hail(state, slug, Math.max(0, Math.min(W - 1, x)), Math.max(0, Math.min(state.water, y)));
+  } else if (w === 'bathtub') {
+    const from = fromSky(state, 0, Math.max(0, Math.min(W - 1, x)), Math.max(0, Math.min(state.water, y)), -80);
+    state.projs.push(newProj(state.nextId++, 'bathtub', from.x, from.y, 0, from.vy, slug.id, {
+      fuse: -1, damage: WEAPON.bathtub.damage, crater: WEAPON.bathtub.crater, bias: WEAPON.bathtub.bias,
+    }));
+    state.events.push({ k: 'fire', w, x: from.x, y });
+  } else if (w === 'geyser') {
+    geyser(state, slug, Math.max(0, Math.min(W - 1, x)), Math.max(0, Math.min(state.water, y)));
   } else if (w === 'millstone') {
     const sx = Math.max(0, Math.min(W - 1, x));
     state.projs.push(newProj(state.nextId++, 'stone', sx, -40, 0, 2 * ONE, slug.id, {
@@ -3414,6 +4659,7 @@ function fireAtPoint(state: SlugsState, slug: Slug, w: WeaponId, x: number, y: n
 }
 
 function placeGirder(state: SlugsState, slug: Slug, cx: number, cy: number): boolean {
+  const W = widthOf(state.terrain);
   if (unitTo(px(slug.x), px(slug.y), cx, cy).d > GIRDER_REACH) return false;
   const [ux, uy] = GIRDER_DIR[state.girderRot];
   const x0 = cx - Math.trunc((ux * GIRDER_HALF) / ONE);
@@ -3514,6 +4760,7 @@ export function canPickWeapon(state: SlugsState): true | 'used' | 'busy' | 'betw
 }
 
 function control(state: SlugsState, input: Input): void {
+  const W = widthOf(state.terrain);
   const slug = state.slugs[state.active];
   if (!slug || !slug.alive) return;
   const team = state.teams[slug.team];
@@ -3522,7 +4769,7 @@ function control(state: SlugsState, input: Input): void {
   state.held = keys;
   const act = input.act;
   const canFire = state.phase === 'turn';
-  const aloft = slug.mode === 'rope' || slug.mode === 'jet' || slug.mode === 'chute' || slug.mode === 'zip';
+  const aloft = slug.mode === 'rope' || slug.mode === 'jet' || slug.mode === 'chute' || slug.mode === 'zip' || slug.mode === 'climb';
 
   if (act) {
     if (act.t === 'skip') {
@@ -3559,6 +4806,10 @@ function control(state: SlugsState, input: Input): void {
     }
     if (act.t === 'jump' && slug.mode === 'zip') {
       leaveZip(state, slug, false);
+      return;
+    }
+    if ((act.t === 'jump' || act.t === 'backjump' || act.t === 'flip') && slug.mode === 'climb' && !state.charging) {
+      leaveCord(state, slug, act.t === 'jump' ? slug.facing : -slug.facing);
       return;
     }
     if ((act.t === 'jump' || act.t === 'flip' || act.t === 'backjump' || act.t === 'hop') && slug.mode === 'stand' && !state.charging && !state.using) {
@@ -3631,8 +4882,9 @@ function control(state: SlugsState, input: Input): void {
         return;
       }
     }
-    // Aim: a degree a tick, or one every other tick held fine.
-    const aimStep = keys & KEY.fine ? (state.tick % 2 === 0 ? 1 : 0) : 1;
+    if (slug.mode === 'climb' && climbKeys(state, slug, keys, pressed, canFire)) return;
+    // Aim: a degree a tick, or one every other tick held fine. On a cord up and down climb, and aim only held fine.
+    const aimStep = keys & KEY.fine ? (state.tick % 2 === 0 ? 1 : 0) : slug.mode === 'climb' ? 0 : 1;
     if (keys & KEY.up) slug.aim = Math.min(90, slug.aim + aimStep);
     if (keys & KEY.down) slug.aim = Math.max(-90, slug.aim - aimStep);
   }
@@ -3702,7 +4954,7 @@ function control(state: SlugsState, input: Input): void {
       slug.x = px(slug.x) * ONE;
       break;
     }
-    if (slug.mode !== 'stand') break;
+    if (slug.mode !== 'stand' || walkOntoCord(state, slug)) break;
   }
 }
 
@@ -3715,11 +4967,34 @@ function control(state: SlugsState, input: Input): void {
 // with the computer pressing the same keys it then presses for real, so what
 // it expects to happen is what happens.
 
-const AIM_ERROR = [0, 8, 5, 3, 1, 0];
-const POWER_ERROR = [0, 9, 6, 3, 1, 0];
+// The levels differ in how steady the hand is, not in what they look for. An error is drawn in eighths, so the
+// best level's is mostly none up close; it grows with how far the shot has to go, and halves with each shot at
+// a slug that has not moved, so every level ranges in on one as a person does. All ours.
+/**
+ * The most the aim and the power are out at ERR_REF px, by level, in eighths of a degree and of a power
+ * tick. A 'target' weapon's point is out by as many px as the aim's eighths, at any distance.
+ */
+const AIM_ERROR = [0, 100, 70, 44, 18, 4];
+const POWER_ERROR = [0, 110, 76, 48, 20, 5];
+/** At d px the error is the level's times (ERR_NEAR + d) / (ERR_NEAR + ERR_REF). */
+const ERR_NEAR = 400;
+const ERR_REF = 600;
+/** The most a level misjudges the wind by, as a percent of its strength. */
+const WIND_ERROR = [0, 70, 50, 32, 16, 6];
+/** The wind it believes in is kept in this many parts of a step. */
+export const WIND_FINE = 16;
+/** Chance in 100 that a fuse is set a second out, on a first shot at a slug. */
+const FUSE_SLIP = [0, 30, 20, 12, 6, 2];
+/** Chance in 100 of a lapse on a turn (CpuSlip). */
+const SLIP = [0, 18, 10, 4, 0, 0];
+const SLIPS: readonly CpuSlip[] = ['wind', 'blast', 'ledge'];
+/** A slug that has moved more than this since the team last shot at it is ranged afresh. */
+const RANGED_STILL = 24;
+/** Shots at a still slug that go on steadying the aim: after these the error is a quarter of a first shot's, and stays there. */
+const RANGED_MOST = 2;
+/** The furthest from where a shot is due that a slug counts as what it was meant for. */
+const TARGET_NEAR = 120;
 const THINK_TICKS = 40;
-/** Px a 'target' weapon's point is off per degree of the level's aim error. Ours. */
-const TARGET_ERROR = 8;
 const IDLE: Input = { keys: 0 };
 /** A shot's worth is its damage score times this; a miss is worth minus how far from an enemy it lands. */
 const HIT = 1024;
@@ -3733,11 +5008,13 @@ const SPRAY: Partial<Record<WeaponId, { damage: number; reach: number }>> = {
   cluster: { damage: CLUSTER_BIT.damage * 2, reach: 50 },
   mortar: { damage: MORTAR_BIT.damage * 2, reach: 50 },
   seedpod: { damage: WEAPON.seedpod.damage * 2, reach: 60 },
+  conker: { damage: WEAPON.conker.damage * 2, reach: 60 },
 };
 /** Guns the line search weighs, with how far they carry and how much of a burst it counts on landing. */
 const GUNS: { w: WeaponId; range: number; rounds: number; scatter: boolean }[] = [
   { w: 'shotgun', range: SHOT_RANGE, rounds: SHOTGUN_SHOTS, scatter: false },
-  { w: 'longshot', range: LONG_RANGE, rounds: 1, scatter: false },
+  // As far as the line search itself reaches, which is the long shot's own range.
+  { w: 'longshot', range: Infinity, rounds: 1, scatter: false },
   { w: 'handgun', range: SHOT_RANGE, rounds: 6, scatter: false },
   { w: 'machinegun', range: SHOT_RANGE, rounds: 10, scatter: true },
   { w: 'minigun', range: SHOT_RANGE, rounds: 20, scatter: true },
@@ -3773,8 +5050,8 @@ function scoreBlast(state: SlugsState, me: Slug, at: Landing, damage: number, cr
     if (!s.alive) continue;
     const dmg = Math.min(Math.max(0, s.hp), blastDamage(damage, crater, distToSlug(s, at.x, at.y)));
     if (dmg <= 0) continue;
-    if (s.team === me.team) score -= dmg * (s.id === me.id ? 3 : 2);
-    else score += dmg + (dmg >= s.hp ? 30 : 0);
+    if (s.team !== me.team) score += prize(state, s, at, dmg);
+    else if (s.id !== me.id || state.plan?.slip !== 'blast') score -= dmg * (s.id === me.id ? 3 : 2);
   }
   return score;
 }
@@ -3790,9 +5067,21 @@ function scoreSalt(state: SlugsState, me: Slug, at: Landing): number {
   return score === 0 ? -1 : score;
 }
 
+/** A boomerang hurts the one slug it meets, with no blast round it. */
+function scoreRang(state: SlugsState, me: Slug, at: Landing): number {
+  const s = state.slugs.find((g) => g.alive && onBody(g, at.x, at.y, 2));
+  if (!s) return 0;
+  const dmg = Math.min(Math.max(0, s.hp), WEAPON.boomerang.damage);
+  return s.team === me.team ? -dmg * (s.id === me.id ? 3 : 2) : dmg + (dmg >= s.hp ? 30 : 0);
+}
+
 function scoreAt(state: SlugsState, me: Slug, w: WeaponId, at: Landing): number {
   const spec = WEAPON[w];
   if (w === 'salt') return scoreSalt(state, me, at);
+  if (w === 'boomerang') return scoreRang(state, me, at);
+  // The gulps drag in what is within PLUG_REACH, so the burst is counted as reaching that far, falling off as a
+  // blast's does: one dragged in from the edge ends up nearer the rim than one that stood by the hole.
+  if (w === 'plughole') return scoreBlast(state, me, at, spec.damage, PLUG_REACH);
   const spray = SPRAY[w];
   return scoreBlast(state, me, at, spec.damage, spec.crater) + (spray ? scoreBlast(state, me, at, spray.damage, spray.reach) : 0);
 }
@@ -3803,6 +5092,7 @@ const enemiesOf = (state: SlugsState, me: Slug) =>
     .sort((a, b) => Math.abs(px(a.x) - px(me.x)) + Math.abs(px(a.y) - px(me.y)) - (Math.abs(px(b.x) - px(me.x)) + Math.abs(px(b.y) - px(me.y))) || a.id - b.id);
 
 function nearestEnemy(state: SlugsState, me: Slug, at: Landing): number {
+  const W = widthOf(state.terrain);
   let d = W + H;
   for (const e of state.slugs) if (e.alive && e.team !== me.team) d = Math.min(d, Math.abs(px(e.x) - at.x) + Math.abs(px(e.y) - at.y));
   return d;
@@ -3816,7 +5106,9 @@ function worth(state: SlugsState, me: Slug, score: number, at: Landing): number 
 
 type Shot = Pick<CpuPlan, 'weapon' | 'facing' | 'aim' | 'power' | 'fuse' | 'tx' | 'ty'>;
 
-function consider(plan: CpuPlan, value: number, shot: Shot): void {
+function consider(plan: CpuPlan, hit: number, shot: Shot): void {
+  // Only a hit is leaned on: a miss is ranked by where it lands, whatever threw it.
+  const value = hit > 0 ? Math.trunc((hit * liking(plan, shot.weapon)) / 8) : hit;
   if (value <= plan.score) return;
   plan.score = value;
   plan.weapon = shot.weapon;
@@ -3852,7 +5144,7 @@ function lineHits(state: SlugsState, me: Slug, facing: 1 | -1, aim: number, rang
 function searchLines(state: SlugsState, me: Slug, plan: CpuPlan, guns: typeof GUNS): void {
   for (const facing of [1, -1] as const) {
     for (let aim = -60; aim <= 60; aim += 2) {
-      const s = lineHits(state, me, facing, aim, LONG_RANGE);
+      const s = lineHits(state, me, facing, aim, longRange(state.terrain));
       if (!s || s.team === me.team) continue;
       const at = { x: px(s.x), y: px(s.y) };
       const d = Math.abs(at.x - px(me.x)) + Math.abs(at.y - px(me.y));
@@ -3897,7 +5189,7 @@ function outcome(before: SlugsState, after: SlugsState, me: Slug): Outcome {
       if (s.id === me.id && left === 0) out.died = true;
     } else {
       out.enemy += lost;
-      out.value += lost + (left === 0 ? 30 : 0);
+      out.value += lost + (left === 0 ? KILL_WORTH : 0);
     }
   }
   return out;
@@ -3940,6 +5232,17 @@ function shotJobs(state: SlugsState, me: Slug, plan: CpuPlan, level: number): ((
   grid('jar', [3]);
   grid('sticky', [1, 2]);
   grid('salt', [3]);
+  grid('conker', [3]);
+  grid('plughole', [3]);
+  grid('boomerang', [3]);
+  grid('skimmer', [3]);
+  if (has('marble')) {
+    for (const facing of [1, -1] as const) {
+      jobs.push(() => {
+        for (let aim = -60; aim <= 60; aim += 3) tryThrow(state, me, plan, 'marble', facing, aim, CHARGE_TICKS, 3);
+      });
+    }
+  }
   if (has('mortar')) {
     jobs.push(() => {
       for (const facing of [1, -1] as const) for (let aim = -24; aim <= 84; aim += 2) tryThrow(state, me, plan, 'mortar', facing, aim, CHARGE_TICKS, 3);
@@ -3985,6 +5288,9 @@ function shotJobs(state: SlugsState, me: Slug, plan: CpuPlan, level: number): ((
       }
     }
     if (has('hail')) jobs.push(() => tryRehearsed(state, me, plan, { weapon: 'hail', facing: me.facing, aim: me.aim, power: 0, fuse: 3, tx: ex, ty: ey }));
+    // A geyser does no damage of its own, so only trying it out says what the fall does, or the water.
+    if (has('bathtub')) jobs.push(() => tryRehearsed(state, me, plan, { weapon: 'bathtub', facing: me.facing, aim: me.aim, power: 0, fuse: 3, tx: ex, ty: ey }));
+    if (has('geyser')) jobs.push(() => tryRehearsed(state, me, plan, { weapon: 'geyser', facing: me.facing, aim: me.aim, power: 0, fuse: 3, tx: ex, ty: ey }));
     if (has('airstrike')) for (const facing of [toward, -toward as 1 | -1]) jobs.push(() => tryRehearsed(state, me, plan, { weapon: 'airstrike', facing, aim: me.aim, power: 0, fuse: 3, tx: ex, ty: ey }));
     if (has('millstone')) jobs.push(() => tryRehearsed(state, me, plan, { weapon: 'millstone', facing: me.facing, aim: me.aim, power: 0, fuse: 3, tx: ex, ty: ey }));
     if (Math.abs(ex - px(me.x)) <= 40 && Math.abs(ey - px(me.y)) <= SLUG_HALF_H * 2) {
@@ -4026,18 +5332,221 @@ function quickWorth(state: SlugsState, me: Slug): number {
   return best.score;
 }
 
+// --- The computer: what it notices ---
+
+/** What a kill is worth over the hp it takes: one fewer slug to be shot at by. Ours. */
+const KILL_WORTH = 40;
+/** A blast of at least this much damage throws a slug far enough to go over an edge BRINK_NEAR or twice that away. Ours. */
+const BRINK_PUSH = 15;
+const BRINK_NEAR = 24;
+/** The most a slug on the brink adds to a shot's worth: what the water would take of the hp the blast leaves. Ours. */
+const BRINK_WORTH = 25;
+/** What picking up a crate is worth, about in hp; a hoarder counts it twice. Ours. */
+const CRATE_WORTH = 25;
+/** How far along the land, and how far up or down, a crate is worth looking for a walk to. Ours. */
+const CRATE_LOOK = 200;
+const CRATE_CLIMB = 80;
+/** A daredevil looks for a closer place to stand unless its shot is worth this. Ours. */
+const DARE_BAR = 40;
+/** Risk at which a slug looks for somewhere else to stand before it fires. Ours. */
+const PERIL_BAR = 30;
+/** Teammates this close share a blast. Ours. */
+const HUDDLE = 60;
+/** A marksman keeps enemies further off than this. Ours. */
+const KEEP_OFF = 220;
+/** How far an enemy with a clear line counts as seeing a slug. Ours. */
+const SIGHT = 700;
+/** How far to the side a drop to the water counts as the edge. Ours. */
+const EDGE_NEAR = 20;
+/** How far off an enemy behind land is worth burning a tunnel towards, and how far above or below tilts the tunnel. Ours. */
+const TORCH_LOOK = 320;
+const TORCH_TILT = 40;
+/** A girder stood upright, this far in front of the slug and this far above its middle, as a wall. Ours. */
+const WALL_ROT = 4;
+const WALL_OFF = 16;
+const WALL_UP = 12;
+/** What standing inside its own shot's blast counts for in the retreat, over any other risk. Ours. */
+const BLAST_PERIL = 200;
+/** A shot worth this is worth a double damage. Ours. */
+const DOUBLE_BAR = 35;
+const DIGS: readonly WeaponId[] = ['borer', 'millstone', 'mine', 'dynamite', 'blowtorch', 'drill', 'spade'];
+
+/**
+ * How much a temperament leans to a weapon, in eighths of a shot's worth: 8 is no leaning. Read off the
+ * weapon's spec where it can be, so a new weapon is leaned to by its kind. Ours.
+ */
+function leaning(temper: Temper, w: WeaponId): number {
+  const spec = WEAPON[w];
+  const close = spec.category === 'melee' || spec.use === 'drop';
+  const gun = spec.category === 'firearm';
+  switch (temper) {
+    case 'bomber':
+      return spec.crater >= 60 ? 12 : spec.use === 'target' || SPRAY[w] ? 11 : gun || spec.category === 'melee' ? 6 : 8;
+    case 'marksman':
+      return gun ? 12 : close ? 5 : spec.wind && spec.aims ? 10 : spec.fuse ? 7 : 8;
+    case 'digger':
+      return DIGS.includes(w) ? 12 : gun ? 7 : 8;
+    case 'daredevil':
+      return close ? 13 : gun ? 10 : spec.use === 'target' ? 5 : 8;
+    case 'hoarder':
+      // It spends what never runs out, and keeps what it has found.
+      return spec.ammo < 0 ? 9 : 7;
+  }
+}
+
+/** A hit's worth to this team on this turn, in eighths: its leaning, a fancy that changes with the turn, and less for the weapon it had last. */
+function liking(plan: CpuPlan, w: WeaponId): number {
+  if (!plan.temper) return 8;
+  return leaning(plan.temper, w) + (hash2(WEAPONS.indexOf(w), plan.mood, 0) % 3) - 1 - (w === plan.last ? 1 : 0);
+}
+
+/** Whether the column at x is open from y down to the water, or is off the map: a slug sent that way is lost. */
+function overWater(state: SlugsState, x: number, y: number): boolean {
+  for (let cy = y; cy < state.water; cy += 4) if (solidAt(state.terrain, x, cy)) return false;
+  return true;
+}
+
+/** What hurting an enemy is worth: the hp, more for a kill, and more for one the blast would send over the land's edge. */
+function prize(state: SlugsState, s: Slug, at: Landing, dmg: number): number {
+  if (dmg >= s.hp) return dmg + KILL_WORTH;
+  if (dmg < BRINK_PUSH) return dmg;
+  const away = px(s.x) >= at.x ? 1 : -1;
+  const brink = overWater(state, px(s.x) + away * BRINK_NEAR, px(s.y)) || overWater(state, px(s.x) + away * BRINK_NEAR * 2, px(s.y));
+  return brink ? dmg + Math.min(s.hp - dmg, BRINK_WORTH) : dmg;
+}
+
+/**
+ * What standing at (x, y) risks, about in hp: a mine or a barrel in reach, a teammate close enough to share
+ * a blast, the land's edge over the water, and each enemy with a clear line to the spot. Height counts a
+ * little the other way. Weights ours.
+ */
+function perilAt(state: SlugsState, me: Slug, x: number, y: number): number {
+  const temper = state.teams[me.team].temper;
+  let peril = 0;
+  for (const o of state.objs) {
+    const d = Math.abs(px(o.x) - x) + Math.abs(px(o.y) - y);
+    if (o.kind === 'mine' && !o.dud && d <= MINE_REACH + 16) peril += 40;
+    if (o.kind === 'barrel' && d <= BARREL_BLAST.crater + 16) peril += 20;
+  }
+  for (const s of state.slugs) {
+    if (!s.alive || s.id === me.id) continue;
+    const d = Math.abs(px(s.x) - x) + Math.abs(px(s.y) - y);
+    if (s.team === me.team) {
+      if (d <= HUDDLE) peril += 12;
+      continue;
+    }
+    if (temper === 'marksman' && d <= KEEP_OFF) peril += 10;
+    // A daredevil does not mind being seen; a digger minds twice as much.
+    if (temper !== 'daredevil' && d <= SIGHT && !firstBlock(state.terrain, x, y - 2, px(s.x), px(s.y), 6)) peril += temper === 'digger' ? 8 : 4;
+  }
+  if (overWater(state, x - EDGE_NEAR, y) || overWater(state, x + EDGE_NEAR, y)) peril += 15;
+  return peril - Math.min(10, (state.water - (y + SLUG_HALF_H)) >> 5);
+}
+
+/** A move's worth: the coarse look at what can be hit from where it ends, and what else the place has for it, on the HIT scale. */
+interface MoveWorth {
+  shot: number;
+  extra: number;
+}
+/** What a spot's risk takes off its worth: four of risk to a point of damage. Ours. */
+const riskCost = (state: SlugsState, me: Slug, x: number, y: number) => perilAt(state, me, x, y) * (HIT >> 2);
+/** How much better a place must be, in points of damage, to be walked to with no better shot from it. Ours. */
+const EXTRA_BAR = 8;
+
+/**
+ * Whether a move beats staying put: a clearly better shot from there, or by the same coarse look about as
+ * good a shot and a place better by EXTRA_BAR: a crate on the way, a risk left behind.
+ */
+function worthMoving(plan: CpuPlan, to: MoveWorth, here: number): boolean {
+  if (beats(to.shot, plan.score)) return true;
+  const slack = plan.quick >= HIT ? plan.quick >> 2 : 60;
+  return to.shot >= plan.quick - slack && to.extra + here >= EXTRA_BAR * HIT;
+}
+
+/** Whether a crate has come to rest within a walk of the slug and about on its level. */
+function crateNear(state: SlugsState, me: Slug): boolean {
+  return state.objs.some((o) => o.kind === 'crate' && o.rest && Math.abs(px(o.x) - px(me.x)) <= CRATE_LOOK && Math.abs(px(o.y) - px(me.y)) <= CRATE_CLIMB);
+}
+
+/** Whether to look for somewhere else to stand before firing: no shot worth the name from here, a crate in reach, or too risky a spot. */
+function wantsMove(state: SlugsState, me: Slug, plan: CpuPlan): boolean {
+  const bar = plan.temper === 'daredevil' ? DARE_BAR : MOVE_BAR;
+  return plan.score < bar * HIT || crateNear(state, me) || perilAt(state, me, px(me.x), px(me.y)) >= PERIL_BAR;
+}
+
+/** The nearest enemy with a clear line to the slug, if any has one. */
+function watcher(state: SlugsState, me: Slug): Slug | undefined {
+  return enemiesOf(state, me).find(
+    (e) => Math.abs(px(e.x) - px(me.x)) + Math.abs(px(e.y) - px(me.y)) <= SIGHT && !firstBlock(state.terrain, px(me.x), px(me.y) - 2, px(e.x), px(e.y), 6),
+  );
+}
+
+/**
+ * With nothing it can hurt from where it stands, it does something for its position rather than lob a shell
+ * at the scenery: burns a tunnel towards an enemy behind land, or stands a girder up between itself and one
+ * that can see it. A digger tunnels whenever it has no hit; the others only when even a miss lands nowhere
+ * near. The choice goes through 'check' like any shot, which tries it out first.
+ */
+function lastResort(state: SlugsState, me: Slug, plan: CpuPlan, level: number): void {
+  // Neither tool is in the classic kit, which is all the two easiest levels use.
+  if (level < 3) return;
+  const team = state.teams[me.team];
+  const has = (w: WeaponId) => team.ammo[w] !== 0 && w !== plan.banned;
+  const x = px(me.x);
+  const y = px(me.y);
+  const foe = enemiesOf(state, me)[0];
+  if (!foe) return;
+  const dx = px(foe.x) - x;
+  const dy = px(foe.y) - y;
+  if (
+    has('blowtorch') && Math.abs(dx) <= TORCH_LOOK && (plan.temper === 'digger' || plan.score < -TORCH_LOOK / 2) &&
+    firstBlock(state.terrain, x, y - 2, px(foe.x), px(foe.y), 6)
+  ) {
+    Object.assign(plan, { score: HIT, weapon: 'blowtorch', facing: dx < 0 ? -1 : 1, aim: dy < -TORCH_TILT ? 20 : dy > TORCH_TILT ? -20 : 0, power: 0, fuse: 3, tx: x, ty: y });
+    return;
+  }
+  const seer = watcher(state, me);
+  if (!seer || !has('girder')) return;
+  const side = px(seer.x) < x ? -1 : 1;
+  const c = cloneState(state);
+  c.girderRot = WALL_ROT;
+  // Tried on a copy: a girder that cannot go there would leave it pressing for one until the clock ran out.
+  if (solidAt(state.terrain, x + side * WALL_OFF, y - WALL_UP) || !placeGirder(c, c.slugs[me.id], x + side * WALL_OFF, y - WALL_UP)) return;
+  Object.assign(plan, { score: HIT, weapon: 'girder', facing: side, aim: me.aim, power: 0, fuse: 3, tx: x + side * WALL_OFF, ty: y - WALL_UP });
+}
+
+/** A utility worth switching on for the shot picked: double damage for a good hit. */
+function boostFor(state: SlugsState, me: Slug, plan: CpuPlan): BoostId | null {
+  return state.teams[me.team].ammo.double !== 0 && WEAPON[plan.weapon].damage > 0 && plan.score >= DOUBLE_BAR * HIT ? 'double' : null;
+}
+
+/** The enemy a shot due at (x, y) is meant for: the nearest within TARGET_NEAR px, or -1. */
+function targetOf(state: SlugsState, me: Slug, x: number, y: number): number {
+  let near = TARGET_NEAR;
+  let target = -1;
+  for (const s of state.slugs) {
+    if (!s.alive || s.team === me.team) continue;
+    const d = distToSlug(s, x, y);
+    if (d < near) {
+      near = d;
+      target = s.id;
+    }
+  }
+  return target;
+}
+
 // --- The computer: moving ---
 
 type StepAhead = 'clear' | 'wall' | 'drop';
 
-/** Fall a copy of a slug through the land: false if it would drown, be hurt landing, or come down near a mine. */
-function fallsSafely(state: SlugsState, s: Slug): boolean {
+/** Fall a copy of a slug through the land: false if it would drown, be hurt landing (unless `hard` falls are taken), or come down near a mine. */
+function fallsSafely(state: SlugsState, s: Slug, hard = false): boolean {
   for (let i = 0; i < 400; i++) {
     if (px(s.y) + SLUG_HALF_H > state.water) return false;
     s.vy = Math.min(SPEED_CAP, s.vy + gravity(state));
     s.vx = Math.max(-SPEED_CAP, Math.min(SPEED_CAP, s.vx));
     const impact = moveSlug(state, s);
-    if (impact >= 0) return impact <= FALL_SAFE && !nearMine(state, s);
+    if (impact >= 0) return (hard || impact <= FALL_SAFE) && !nearMine(state, s);
   }
   return false;
 }
@@ -4047,11 +5556,11 @@ function nearMine(state: SlugsState, s: Slug): boolean {
 }
 
 /** What the next few pixels of a walk towards `dir` hold: a walk on, a wall, or a drop it should not take. */
-function stepAhead(state: SlugsState, me: Slug, dir: 1 | -1): StepAhead {
+function stepAhead(state: SlugsState, me: Slug, dir: 1 | -1, hard = false): StepAhead {
   const s = { ...me };
   for (let i = 0; i < 3; i++) {
     if (!stepAlong(state, s, dir, STEP_PX, false)) return i === 0 ? 'wall' : 'clear';
-    if (s.mode === 'air') return fallsSafely(state, s) ? 'clear' : 'drop';
+    if (s.mode === 'air') return fallsSafely(state, s, hard) ? 'clear' : 'drop';
     if (nearMine(state, s)) return 'drop';
   }
   return 'clear';
@@ -4076,11 +5585,11 @@ function wallIn(state: SlugsState, me: Slug, dir: 1 | -1): number {
   return -1;
 }
 
-/** Walk towards `dir`, jumping what it cannot climb; null where it should stop. */
-function walkOn(state: SlugsState, me: Slug, dir: 1 | -1): Input | null {
+/** Walk towards `dir`, jumping what it cannot climb; null where it should stop. `careless` walks off any drop that ends on land. */
+function walkOn(state: SlugsState, me: Slug, dir: 1 | -1, careless = false): Input | null {
   const key = dir < 0 ? KEY.left : KEY.right;
   if (me.facing !== dir) return { keys: key };
-  const ahead = stepAhead(state, me, dir);
+  const ahead = stepAhead(state, me, dir, careless);
   if (ahead === 'drop') return null;
   const wall = wallIn(state, me, dir);
   if (wall >= 0 && jumpsSafely(state, me, dir, wall + 1)) return { keys: 0, act: { t: 'jump' } };
@@ -4150,6 +5659,7 @@ function moveInput(state: SlugsState, me: Slug, plan: CpuPlan): Input {
 
 /** A clear, standing spot for a slug in the column at `x`, nearest the height `y`. */
 function landingSpot(state: SlugsState, x: number, y: number): Landing | null {
+  const W = widthOf(state.terrain);
   if (x < SLUG_HALF_W || x >= W - SLUG_HALF_W) return null;
   let best: Landing | null = null;
   for (let cy = TELEPORT_TOP; cy + SLUG_HALF_H < state.water; cy++) {
@@ -4191,29 +5701,35 @@ function moveTries(state: SlugsState, me: Slug): MoveTry[] {
   return tries;
 }
 
-/** Make the move on a clone and say what it is worth from where it ends, or NO_SHOT if it goes wrong or goes nowhere new. */
-function tryMove(state: SlugsState, me: Slug, t: MoveTry): number {
+/** Make the move on a clone and say what it is worth from where it ends, or null if it goes wrong or goes nowhere new. */
+function tryMove(state: SlugsState, me: Slug, t: MoveTry): MoveWorth | null {
   const c = cloneState(state);
   const cme = c.slugs[me.id];
   if (t.move === 'teleport') {
     cme.x = t.x * ONE;
     cme.y = t.y * ONE;
-    if (nearMine(c, cme)) return NO_SHOT;
+    if (nearMine(c, cme)) return null;
     const v = quickWorth(c, cme);
     // It ends the turn, and the wind will have changed by the shot.
-    return v >= HIT ? Math.trunc(v / 2) : v - 150;
+    return { shot: v >= HIT ? Math.trunc(v / 2) : v - 150, extra: -riskCost(c, cme, t.x, t.y) };
   }
   const p = c.plan as CpuPlan;
   Object.assign(p, { stage: 'move', move: t.move, dir: t.dir, len: t.len, moveAim: t.aim, moveT: 0, flown: 0 });
+  let found = 0;
   for (let i = 0; i < t.len + 500 && p.stage === 'move' && c.phase === 'turn'; i++) {
     advance(c, IDLE);
-    if (c.events.some((e) => e.k === 'hurt' || e.k === 'fall' || e.k === 'drown' || e.k === 'mine')) return NO_SHOT;
+    if (c.events.some((e) => e.k === 'hurt' || e.k === 'fall' || e.k === 'drown' || e.k === 'mine')) return null;
+    if (c.events.some((e) => e.k === 'gift' && e.id === me.id)) found++;
   }
-  if (p.stage === 'move' || c.phase !== 'turn' || !cme.alive || cme.mode !== 'stand') return NO_SHOT;
-  if (Math.abs(px(cme.x) - px(me.x)) + Math.abs(px(cme.y) - px(me.y)) < 12) return NO_SHOT;
+  if (p.stage === 'move' || c.phase !== 'turn' || !cme.alive || cme.mode !== 'stand') return null;
+  if (Math.abs(px(cme.x) - px(me.x)) + Math.abs(px(cme.y) - px(me.y)) < 12) return null;
   // A walk that stopped short ends where a shorter one did.
-  if (t.move === 'walk' && p.moveT < t.len - 40) return NO_SHOT;
-  return quickWorth(c, cme);
+  if (t.move === 'walk' && p.moveT < t.len - 40) return null;
+  const temper = state.teams[me.team].temper;
+  const crates = found * CRATE_WORTH * (temper === 'hoarder' ? 2 : 1);
+  // A daredevil counts every 16 px nearer the enemy as a point of damage.
+  const nearer = temper === 'daredevil' ? Math.max(0, nearestEnemy(state, me, { x: px(me.x), y: px(me.y) }) - nearestEnemy(c, cme, { x: px(cme.x), y: px(cme.y) })) >> 4 : 0;
+  return { shot: quickWorth(c, cme), extra: (crates + nearer) * HIT - riskCost(c, cme, px(cme.x), px(cme.y)) };
 }
 
 /** Whether a move worth `v` beats staying put with a shot worth `base`. */
@@ -4227,22 +5743,84 @@ function beats(v: number, base: number): boolean {
 export function newPlan(): CpuPlan {
   return {
     stage: 'shots', step: 0, score: NO_SHOT,
-    weapon: 'bazooka', facing: 1, aim: 45, power: CHARGE_TICKS, fuse: 3, tx: 0, ty: 0, aim0: 45, power0: CHARGE_TICKS, tx0: 0, tries: 0, banned: null,
+    weapon: 'bazooka', facing: 1, aim: 45, power: CHARGE_TICKS, fuse: 3, tx: 0, ty: 0, aim0: 45, power0: CHARGE_TICKS, tx0: 0, fuse0: 3, tries: 0, banned: null,
     move: null, dir: 1, len: 0, moveAim: 0, mx: 0, my: 0, moveScore: NO_SHOT, moveT: 0, flown: 0, moves: 0,
+    temper: null, mood: 0, last: null, slip: 'none', wind: 0, target: -1, offAim: 0, offPower: 0, boost: null, goX: -1, quick: NO_SHOT,
   };
+}
+
+/** A turn's plan as it opens: the team's temperament, this turn's fancy, whether the level has a lapse, and the wind as it reads it. */
+function openPlan(state: SlugsState, me: Slug, level: number): CpuPlan {
+  const team = state.teams[me.team];
+  const plan = newPlan();
+  plan.temper = team.temper;
+  plan.last = team.weapon;
+  plan.mood = randInt(state, 1 << 16);
+  if (randInt(state, 100) < SLIP[level]) plan.slip = SLIPS[randInt(state, SLIPS.length)];
+  const wind = state.wind * WIND_FINE;
+  const most = Math.trunc((Math.abs(wind) * WIND_ERROR[level]) / 100);
+  plan.wind = plan.slip === 'wind' ? 0 : wind + randInt(state, 2 * most + 1) - most;
+  return plan;
+}
+
+/** Eighths to the nearest whole, a half going away from nought either way. */
+const eighths = (v: number) => Math.trunc((v + (v < 0 ? -4 : 4)) / 8);
+
+/** Shots the team has already had at the slug this one is meant for, where it still stands. */
+function rangedOn(state: SlugsState, me: Slug, plan: CpuPlan): number {
+  const team = state.teams[me.team];
+  if (plan.target < 0 || team.ranged !== plan.target) return 0;
+  const foe = state.slugs[plan.target];
+  return Math.abs(px(foe.x) - team.rangedX) + Math.abs(px(foe.y) - team.rangedY) <= RANGED_STILL ? team.rangedN : 0;
+}
+
+/** Keep, for the team's next shot at the same slug, what this one was out by. */
+function remember(state: SlugsState, me: Slug, plan: CpuPlan): void {
+  const team = state.teams[me.team];
+  const had = rangedOn(state, me, plan);
+  team.ranged = plan.target;
+  if (plan.target < 0) return;
+  const foe = state.slugs[plan.target];
+  team.rangedX = px(foe.x);
+  team.rangedY = px(foe.y);
+  team.rangedN = Math.min(RANGED_MOST, had + 1);
+  team.offAim = plan.offAim;
+  team.offPower = plan.offPower;
 }
 
 /** Add the level's error to the shot as found, and work out where the shot as it will be fired goes off. */
 function drawError(state: SlugsState, me: Slug, plan: CpuPlan, level: number): void {
   const spec = WEAPON[plan.weapon];
-  const aimErr = AIM_ERROR[level];
-  const powErr = POWER_ERROR[level];
+  const team = state.teams[me.team];
+  const had = rangedOn(state, me, plan);
+  const far = plan.target < 0 ? Math.abs(plan.tx0 - px(me.x)) : Math.abs(px(state.slugs[plan.target].x) - px(me.x)) + Math.abs(px(state.slugs[plan.target].y) - px(me.y));
+  const atRange = (most: number) => Math.trunc((most * (ERR_NEAR + far)) / (ERR_NEAR + ERR_REF));
+  // A first shot is out by anything up to `most`; a later one by half of what the last was, and half as much again of its own.
+  const out = (most: number, last: number) => (had ? Math.trunc(last / 2) : 0) + randInt(state, 2 * (most >> had) + 1) - (most >> had);
   plan.aim = plan.aim0;
   plan.power = plan.power0;
   plan.tx = plan.tx0;
-  if (aimErr && spec.use === 'target') plan.tx = plan.tx0 + (randInt(state, aimErr * 2 + 1) - aimErr) * TARGET_ERROR;
-  if (aimErr && spec.aims) plan.aim = Math.max(-90, Math.min(90, plan.aim0 + randInt(state, aimErr * 2 + 1) - aimErr));
-  if (powErr && spec.use === 'charge') plan.power = Math.max(4, Math.min(CHARGE_TICKS, plan.power0 + randInt(state, powErr * 2 + 1) - powErr));
+  plan.fuse = plan.fuse0;
+  plan.offAim = 0;
+  plan.offPower = 0;
+  // A tool is put where it is meant: a tunnel or a girder a few degrees out is no nearer a miss.
+  if (spec.category !== 'tool') {
+    if (spec.use === 'target') {
+      plan.offAim = out(AIM_ERROR[level], team.offAim);
+      plan.tx = plan.tx0 + plan.offAim;
+    } else if (spec.aims) {
+      plan.offAim = out(atRange(AIM_ERROR[level]), team.offAim);
+      plan.aim = Math.max(-90, Math.min(90, plan.aim0 + eighths(plan.offAim)));
+    }
+    if (spec.use === 'charge') {
+      plan.offPower = out(atRange(POWER_ERROR[level]), team.offPower);
+      plan.power = Math.max(4, Math.min(CHARGE_TICKS, plan.power0 + eighths(plan.offPower)));
+    }
+    if (spec.fuse && had === 0 && randInt(state, 100) < FUSE_SLIP[level]) {
+      const d = randInt(state, 2) ? 1 : -1;
+      plan.fuse = plan.fuse0 + d < 1 || plan.fuse0 + d > 5 ? plan.fuse0 - d : plan.fuse0 + d;
+    }
+  }
   if (LAUNCHED[plan.weapon] && spec.use !== 'mark') {
     const at = predict(state, plan.weapon, me, plan.facing, plan.aim, plan.power, plan.fuse);
     if (at) {
@@ -4257,22 +5835,31 @@ function think(state: SlugsState, me: Slug, plan: CpuPlan, level: number): Input
   if (plan.stage === 'shots') {
     const jobs = shotJobs(state, me, plan, level);
     if (plan.step < jobs.length) {
+      // It searches in the wind it believes in; the shot then flies in the real one.
+      const wind = state.wind;
+      state.wind = plan.wind / WIND_FINE;
       jobs[plan.step++]();
+      state.wind = wind;
       return IDLE;
     }
-    if (plan.score < MOVE_BAR * HIT && plan.moves === 0 && state.timeLeft > 900) {
+    if (plan.moves === 0 && state.timeLeft > 900 && wantsMove(state, me, plan)) {
       plan.stage = 'moves';
       plan.step = 0;
       plan.move = null;
-      plan.moveScore = plan.score;
+      plan.moveScore = 2 * NO_SHOT;
+      plan.quick = quickWorth(state, me);
       return IDLE;
     }
+    if (plan.score < HIT) lastResort(state, me, plan, level);
     if (plan.score === NO_SHOT) return { keys: 0, act: { t: 'skip' } };
     plan.stage = 'check';
     plan.aim0 = plan.aim;
     plan.power0 = plan.power;
     plan.tx0 = plan.tx;
+    plan.fuse0 = plan.fuse;
     plan.tries = 0;
+    plan.target = targetOf(state, me, plan.tx, plan.ty);
+    plan.boost = boostFor(state, me, plan);
     drawError(state, me, plan, level);
     return IDLE;
   }
@@ -4280,9 +5867,9 @@ function think(state: SlugsState, me: Slug, plan: CpuPlan, level: number): Input
     const tries = moveTries(state, me);
     if (plan.step < tries.length) {
       const t = tries[plan.step++];
-      const v = tryMove(state, me, t);
-      if (beats(v, plan.score) && v > plan.moveScore) {
-        plan.moveScore = v;
+      const to = tryMove(state, me, t);
+      if (to && to.shot + to.extra > plan.moveScore && worthMoving(plan, to, riskCost(state, me, px(me.x), px(me.y)))) {
+        plan.moveScore = to.shot + to.extra;
         plan.move = t.move;
         plan.dir = t.dir;
         plan.len = t.len;
@@ -4305,12 +5892,17 @@ function think(state: SlugsState, me: Slug, plan: CpuPlan, level: number): Input
   }
   // 'check': try the shot as it will be fired; if it hurts its own side, draw the error again, then search without that weapon.
   const out = rehearseShot(state, me, plan);
-  if (!out.died && !out.stuck && (out.own === 0 || out.own * 2 <= out.enemy)) {
+  // A lapse is one it does not see coming, so trying the shot out stops only what would kill it.
+  const lapse = plan.slip === 'blast' || plan.slip === 'ledge';
+  if (!out.died && !out.stuck && (lapse || out.own === 0 || out.own * 2 <= out.enemy)) {
+    remember(state, me, plan);
     plan.stage = 'aim';
     return IDLE;
   }
   plan.tries++;
-  if (plan.tries < REDRAWS) {
+  // A tool is not drawn again: it carries no error, so it would only go wrong the same way.
+  if (plan.tries < REDRAWS && WEAPON[plan.weapon].category !== 'tool') {
+    plan.boost = null;
     drawError(state, me, plan, level);
   } else if (plan.banned === null) {
     plan.banned = plan.weapon;
@@ -4326,7 +5918,12 @@ function think(state: SlugsState, me: Slug, plan: CpuPlan, level: number): Input
 function aimInput(state: SlugsState, me: Slug, plan: CpuPlan): Input {
   if (state.phaseT < THINK_TICKS || me.mode !== 'stand' || state.using) return IDLE;
   const spec = WEAPON[plan.weapon];
+  if (plan.boost && !(state.boost & BOOST[plan.boost])) {
+    if (state.weapon !== plan.boost) return { keys: 0, act: { t: 'weapon', w: plan.boost } };
+    return { keys: state.held & KEY.fire ? 0 : KEY.fire };
+  }
   if (state.weapon !== plan.weapon) return { keys: 0, act: { t: 'weapon', w: plan.weapon } };
+  if (plan.weapon === 'girder' && state.girderRot !== WALL_ROT) return { keys: 0, act: { t: 'girder', rot: WALL_ROT } };
   if (spec.fuse && state.fuse !== plan.fuse) return { keys: 0, act: { t: 'fuse', n: plan.fuse } };
   // predict() throws with the low bounce.
   if (spec.fuse && state.bounceHigh) return { keys: 0, act: { t: 'bounce' } };
@@ -4338,14 +5935,54 @@ function aimInput(state: SlugsState, me: Slug, plan: CpuPlan): Input {
   return { keys: state.held & KEY.fire ? 0 : KEY.fire };
 }
 
-/** After firing, walk out of reach of where the shot is due to go off, without walking off anything. */
+/**
+ * Where to make for once it has fired: the least risky spot a walk either way reaches in the retreat, its
+ * own shot's blast counting above everything else. The walks are stepped on a copy of the slug and stop at
+ * a wall, a drop or a mine, so it never makes for somewhere it would not walk to.
+ */
+function refuge(state: SlugsState, me: Slug, plan: CpuPlan): number {
+  const spec = WEAPON[plan.weapon];
+  // With the 'blast' lapse it has forgotten the blast reaches it, and stands where it is.
+  const reach = spec.crater === 0 || plan.slip === 'blast' ? 0 : (spec.crater + (SPRAY[plan.weapon]?.reach ?? 0)) * (state.boost & BOOST.double ? 2 : 1) + 24;
+  const inBlast = (x: number, y: number) => Math.abs(plan.tx - x) < reach && Math.abs(plan.ty - y) < reach;
+  const risk = (x: number, y: number) => perilAt(state, me, x, y) + (inBlast(x, y) ? BLAST_PERIL + reach - Math.abs(plan.tx - x) : 0);
+  let best = px(me.x);
+  let least = risk(px(me.x), px(me.y));
+  // What it can walk in the time, less a moment to turn round: a regular slug's crawl is 26 px a second.
+  const most = Math.trunc(((state.timeLeft - 8) * 26 * BUILD[me.build].walk) / 5000);
+  for (const dir of [1, -1] as const) {
+    // Out of its own blast it goes away from the point, never across it.
+    if (inBlast(px(me.x), px(me.y)) && (plan.tx - px(me.x)) * dir > 0) continue;
+    const s = { ...me };
+    for (let gone = 1; gone <= most; gone++) {
+      if (!stepAlong(state, s, dir, STEP_PX, false) || s.mode !== 'stand' || nearMine(state, s)) break;
+      if (gone % 12 !== 0 && gone !== most) continue;
+      const r = risk(px(s.x), px(s.y));
+      // Better by more than a little, or it would shuffle about for nothing.
+      if (r < least - 2) {
+        least = r;
+        best = px(s.x);
+      }
+    }
+  }
+  return best;
+}
+
+/** After firing, walk out of reach of where the shot is due to go off and on to safer ground, without walking off anything. */
 function getClear(state: SlugsState, me: Slug, plan: CpuPlan): Input {
   if (me.mode !== 'stand' || state.using || state.remote >= 0) return IDLE;
-  const spec = WEAPON[plan.weapon];
-  const reach = spec.crater + (SPRAY[plan.weapon]?.reach ?? 0) + 24;
-  const dx = plan.tx - px(me.x);
-  if (spec.crater === 0 || Math.abs(dx) >= reach || Math.abs(plan.ty - px(me.y)) >= reach) return IDLE;
-  return walkOn(state, me, dx > 0 ? -1 : dx < 0 ? 1 : (-me.facing as 1 | -1)) ?? IDLE;
+  if (plan.slip === 'ledge') {
+    // The lapse: it bolts from the nearest enemy without looking where the land ends.
+    const foe = enemiesOf(state, me)[0];
+    return (foe && walkOn(state, me, px(foe.x) < px(me.x) ? 1 : -1, true)) || IDLE;
+  }
+  if (plan.goX < 0) {
+    plan.goX = refuge(state, me, plan);
+    plan.dir = plan.goX < px(me.x) ? -1 : 1;
+  }
+  // A jump on the way may carry it past: then it stays where it came down.
+  if ((plan.goX - px(me.x)) * plan.dir < 2) return IDLE;
+  return walkOn(state, me, plan.dir) ?? IDLE;
 }
 
 function cpuInput(state: SlugsState, level: number): Input {
@@ -4353,7 +5990,7 @@ function cpuInput(state: SlugsState, level: number): Input {
   if (!me || !me.alive) return IDLE;
   if (state.phase === 'retreat') return state.plan ? getClear(state, me, state.plan) : IDLE;
   if (state.phase !== 'turn') return IDLE;
-  if (!state.plan) state.plan = newPlan();
+  if (!state.plan) state.plan = openPlan(state, me, level);
   const plan = state.plan;
   if (plan.stage === 'move') return moveInput(state, me, plan);
   if (plan.stage === 'aim') return aimInput(state, me, plan);
@@ -4400,6 +6037,7 @@ export function advance(state: SlugsState, input: Input): void {
 
   for (const slug of state.slugs) stepSlug(state, slug);
   zipTick(state);
+  fixtureTick(state);
 
   // A shot leaves the list the moment it ends, before it goes off, and everything else
   // stays in it, so a blast pushes what is later in the list as well as what came before.

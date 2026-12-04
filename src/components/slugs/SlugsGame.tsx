@@ -4,15 +4,18 @@
 
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  BOOST, BUILD, CRATE_HEALTH, DEFAULT_OPTIONS, KEY, TEAM_COLORS, WEAPON, WEAPONS, WIND_MOST, canPickWeapon, isComputer, secondsLeft, teamHealth, buildHp,
+  BOOST, BUILD, CRATE_HEALTH, DEFAULT_OPTIONS, FIELD_W, KEY, TEAM_COLORS, WEAPON, WEAPONS, WIND_MOST, canPickWeapon, isComputer, secondsLeft, teamHealth, buildHp,
 } from '../../slugsGameLogic';
-import type { Act, BoostId, Control, Input, SlugsOptions, SlugsState, TeamSetup, WeaponCategory, WeaponId } from '../../slugsGameLogic';
-import { buildMap, MAP_DESIGN_IDS, MAP_DESIGNS } from '../../slugsMaps';
+import type { Act, BoostId, Build, Control, FieldSize, Input, SlugsOptions, SlugsState, TeamSetup, WeaponCategory, WeaponId } from '../../slugsGameLogic';
+import { MAP_DESIGN_IDS, MAP_DESIGNS } from '../../slugsMaps';
 import type { MapDesignId } from '../../slugsMaps';
 import type { GameDriver } from './driver';
 import { localDriver } from './localDriver';
-import { ICON_PX, iconOf, paintMapThumb, PORTRAIT_PX, portraitOf, THUMB_H, THUMB_W } from './menuArt';
+import { MapPicker } from './MapPicker';
+import { computerTeamNames, dealTeamNames } from './teamNames';
+import { ICON_PX, iconOf, PORTRAIT_PX, portraitOf } from './menuArt';
 import { netNote, spokenNote } from './netNote';
+import { teamHatOf } from './slugOutfits';
 import type { OnlineDriver, OnlineStatus } from './onlineDriver';
 import { THEMES, THEME_IDS } from './slugThemes';
 import { tallyEvents, type Tally } from './slugsTally';
@@ -89,11 +92,25 @@ export function withoutTeam(names: string[], gone: number): string[] {
 
 const newSeed = () => (Math.random() * 0x100000000) >>> 0;
 
-function setupsOf(settings: Settings): TeamSetup[] {
-  return settings.names.map((name, i) => ({
-    name: name.trim() || DEFAULT_NAMES[i],
-    control: (settings.mode === 'cpu' && i > 0 ? settings.level : 'human') as Control,
-  }));
+/**
+ * The name each computer's team is dealt from the match's seed, and null for a person's team. A computer
+ * plays under it while its own name is its colour or blank; the setup shows it in the name box, so the
+ * name seen there is the one played under.
+ */
+function dealtNames(settings: Settings, seed: number): (string | null)[] {
+  const dealt = computerTeamNames(seed, settings.names.length);
+  return settings.names.map((_, i) => (settings.mode === 'cpu' && i > 0 ? dealt[i] : null));
+}
+
+function setupsOf(settings: Settings, seed: number): TeamSetup[] {
+  const dealt = dealtNames(settings, seed);
+  return settings.names.map((name, i) => {
+    const typed = name.trim() === DEFAULT_NAMES[i] ? '' : name.trim();
+    return {
+      name: typed || dealt[i] || DEFAULT_NAMES[i],
+      control: (dealt[i] === null ? 'human' : settings.level) as Control,
+    };
+  });
 }
 
 // --- What the readouts show, worked out from the state each frame and only re-rendered when it changes ---
@@ -996,6 +1013,7 @@ function Battle({
             <dt>Jetpack</dt><dd>↑ ← → thrust; Space switches it off; the fuel left shows over the slug</dd>
             <dt>Rope</dt><dd>↑ ↓ climb, ← → swing, Space or Enter lets go; Space again fires a fresh rope</dd>
             <dt>Parachute</dt><dd>Picked, Space while falling opens it; the wind carries it</dd>
+            <dt>Hanging rope</dt><dd>Walk or jump into it to take hold; ↑ ↓ climb, ← → or Enter hop off; hold Shift to aim and turn instead</dd>
             <dt>Aloft</dt><dd>On a rope, jetpack or parachute, pick an explosive or a gun and Space drops or fires it</dd>
             <dt>1 to 5</dt><dd>Fuse in seconds, for anything with one</dd>
             <dt>B, + and -</dt><dd>Grenade bounce: B swaps it, + sets it high, - low</dd>
@@ -1103,41 +1121,53 @@ const OFFERED = {
   waterRise: [10, 20, 40],
   placing: ['auto', 'players'],
   crates: [true, false],
-  sizes: ['same', 'mixed', 'small', 'large'],
+  sizes: ['same', 'mixed', 'wild', 'tiny', 'small', 'large', 'huge'],
+  field: ['small', 'regular', 'large'],
+  gravity: [50, 100, 150],
+  blast: [75, 100, 150],
+  falls: [0, 100, 200],
+  ammo: ['stocked', 'endless'],
+  fixtures: ['none', 'some', 'lots'],
+  outfits: ['mixed', 'team', 'ground', 'none'],
 } as const satisfies Record<keyof Settings['options'], readonly (string | number | boolean)[]>;
 
-const SIZE_NAME: Record<SlugsOptions['sizes'], string> = { same: 'Regular', mixed: 'Mixed', small: 'Small', large: 'Large' };
+const SIZE_NAME: Record<SlugsOptions['sizes'], string> = {
+  same: 'Regular', mixed: 'Mixed', wild: 'Wild', tiny: 'Tiny', small: 'Small', large: 'Large', huge: 'Huge',
+};
+
+function buildHint(build: Exclude<Build, 'regular'>, startHp: number): string {
+  const b = BUILD[build];
+  const name = build[0].toUpperCase() + build.slice(1);
+  return b.walk > 100
+    ? `${name}: ${buildHp(startHp, build)} health, walks ${b.walk - 100}% faster, jumps higher, is thrown further and is harder to hit.`
+    : `${name}: ${buildHp(startHp, build)} health, walks ${100 - b.walk}% slower, jumps lower, is thrown less far and is easier to hit.`;
+}
 
 function sizesHint(sizes: SlugsOptions['sizes'], startHp: number, perTeam: number): string | undefined {
   if (sizes === 'same') return undefined;
-  if (sizes === 'mixed' && perTeam === 1) return 'With one slug each, everyone’s is regular.';
-  const small = `Small: ${buildHp(startHp, 'small')} health, walks ${BUILD.small.walk - 100}% faster, jumps higher, is thrown further and is harder to hit.`;
-  const large = `Large: ${buildHp(startHp, 'large')} health, walks ${100 - BUILD.large.walk}% slower, jumps lower, is thrown less far and is easier to hit.`;
-  if (sizes === 'small') return small;
-  if (sizes === 'large') return large;
-  return `${small} ${large}${perTeam > 2 ? ` Regular: ${startHp} health.` : ''}`;
+  if ((sizes === 'mixed' || sizes === 'wild') && perTeam === 1) return 'With one slug each, everyone’s is regular.';
+  if (sizes === 'mixed') return `${buildHint('small', startHp)} ${buildHint('large', startHp)}${perTeam > 2 ? ` Regular: ${startHp} health.` : ''}`;
+  if (sizes === 'wild') {
+    const dealt = Math.min(perTeam, 5);
+    return `Each team gets the same ${dealt} sizes, from tiny (${buildHp(startHp, 'tiny')} health, quick, flung far by blasts) to huge (${buildHp(startHp, 'huge')} health, slow, hard to shift).`;
+  }
+  return buildHint(sizes, startHp);
 }
+
+const FIELD_NAME: Record<FieldSize, string> = { small: 'Small', regular: 'Regular', large: 'Large' };
+const FIXTURES_NAME: Record<SlugsOptions['fixtures'], string> = { none: 'None', some: 'Some', lots: 'Lots' };
+const OUTFITS_NAME: Record<SlugsOptions['outfits'], string> = { mixed: 'Mixed', team: 'A hat a team', ground: 'To suit the ground', none: 'None' };
+const OUTFITS_HINT: Record<SlugsOptions['outfits'], string> = {
+  mixed: 'Every slug gets its own hat, and some a scarf, a cape, glasses or a pack. The neck band shows the team.',
+  team: 'Each team wears one hat, drawn for the match.',
+  ground: 'Hats and costumes picked for the ground: woolly hats and scarves on snow, snorkels on the coast.',
+  none: 'Bare slugs: the neck band alone shows the team.',
+};
+const GRAVITY_NAME: Record<number, string> = { 50: 'Low', 100: 'Normal', 150: 'High' };
+const BLAST_NAME: Record<number, string> = { 75: 'Small', 100: 'Normal', 150: 'Big' };
+const FALLS_NAME: Record<number, string> = { 0: 'Harmless', 100: 'Normal', 200: 'Hard' };
 
 const WIND_NAME: Record<number, string> = { 0: 'None', 50: 'Half', 100: 'Normal', 150: 'Strong' };
-
-/** The ground the next match will be built on, from the same design and seed the match will be given. */
-function MapThumb({ map, seed, ground }: { map: MapDesignId; seed: number; ground: Settings['ground'] }) {
-  const theme = ground === 'map' ? MAP_DESIGNS[map].theme : ground;
-  const canvas = useRef<HTMLCanvasElement>(null);
-  const mask = useMemo(() => buildMap(map, seed), [map, seed]);
-  useEffect(() => {
-    paintMapThumb(canvas.current!, mask, theme);
-  }, [mask, theme]);
-  return (
-    <canvas
-      ref={canvas}
-      className={styles.mapThumb}
-      style={{ width: THUMB_W, height: THUMB_H }}
-      role="img"
-      aria-label={`The ground for the next match: ${MAP_DESIGNS[map].name}, ${THEMES[theme].name}`}
-    />
-  );
-}
 
 function Setup({
   settings, seed, onChange, onStart,
@@ -1152,6 +1182,7 @@ function Setup({
   const opt = (patch: Partial<SlugsOptions>) => set({ options: { ...o, ...patch } });
   const [advanced, setAdvanced] = useState(false);
   const online = settings.mode === 'online';
+  const dealt = dealtNames(settings, seed);
 
   return (
     <form
@@ -1180,7 +1211,7 @@ function Setup({
                   <div key={i} className={styles.teamInput}>
                     <img
                       className={styles.portrait}
-                      src={portraitOf(TEAM_COLORS[i])}
+                      src={portraitOf(TEAM_COLORS[i], teamHatOf(seed, i, o.outfits))}
                       style={{ background: TEAM_COLORS[i] }}
                       alt=""
                       width={PORTRAIT_PX}
@@ -1188,7 +1219,8 @@ function Setup({
                     />
                     <input
                       className={styles.input}
-                      value={name}
+                      value={dealt[i] !== null && name === DEFAULT_NAMES[i] ? dealt[i] : name}
+                      placeholder={dealt[i] ?? DEFAULT_NAMES[i]}
                       maxLength={16}
                       aria-label={`Team ${i + 1} name`}
                       onChange={(e) => set({ names: settings.names.map((n, k) => (k === i ? e.target.value : n)) })}
@@ -1209,21 +1241,36 @@ function Setup({
                   </div>
                 ))}
               </div>
-              {settings.names.length < MOST_TEAMS && (
-                <button
-                  type="button"
-                  className={styles.textBtn}
-                  onClick={() => set({ names: [...settings.names, DEFAULT_NAMES[settings.names.length]] })}
-                >
-                  Add a team
+              <div className={styles.teamActions}>
+                {settings.names.length < MOST_TEAMS && (
+                  <button
+                    type="button"
+                    className={styles.textBtn}
+                    onClick={() => set({ names: [...settings.names, DEFAULT_NAMES[settings.names.length]] })}
+                  >
+                    Add a team
+                  </button>
+                )}
+                <button type="button" className={styles.textBtn} onClick={() => set({ names: dealTeamNames(settings.names.length, (n) => Math.floor(Math.random() * n)) })}>
+                  Deal team names
                 </button>
-              )}
+              </div>
             </div>
           </div>
 
           {settings.mode === 'cpu' && (
             <Choice label="Computer" value={settings.level} choices={LEVELS} onPick={(level) => set({ level })} />
           )}
+
+          <div className={styles.row}>
+            <span className={styles.label}>Map</span>
+            <div className={styles.rowControl}>
+              <MapPicker value={settings.map} seed={seed} field={o.field} ground={settings.ground} onPick={(map) => set({ map })} />
+              <span className={styles.hint}>
+                {settings.map === 'random' ? 'A different map each match.' : MAP_DESIGNS[settings.map].blurb}
+              </span>
+            </div>
+          </div>
 
           {advanced && (
             <>
@@ -1239,6 +1286,13 @@ function Setup({
                 choices={OFFERED.sizes.map((z) => [z, SIZE_NAME[z]] as const)}
                 onPick={(sizes) => opt({ sizes })}
                 hint={sizesHint(o.sizes, o.startHp, settings.perTeam)}
+              />
+              <Choice
+                label="Outfits"
+                value={o.outfits}
+                choices={OFFERED.outfits.map((f) => [f, OUTFITS_NAME[f]] as const)}
+                onPick={(outfits) => opt({ outfits })}
+                hint={OUTFITS_HINT[o.outfits]}
               />
               <Choice
                 label="Placing"
@@ -1261,34 +1315,32 @@ function Setup({
                 hint={o.crates ? 'Between turns a crate may parachute in: a weapon, 25 health or a utility for whoever reaches it.' : undefined}
               />
               <Choice
+                label="Fixtures"
+                value={o.fixtures}
+                choices={OFFERED.fixtures.map((f) => [f, FIXTURES_NAME[f]] as const)}
+                onPick={(fixtures) => opt({ fixtures })}
+                hint={o.fixtures === 'none' ? undefined : 'Plank bridges across gaps, ropes hung from ledges to climb and spring pads on the ground. A blast breaks a bridge and cuts a rope.'}
+              />
+              <Choice
+                label="Ammo"
+                value={o.ammo}
+                choices={OFFERED.ammo.map((a) => [a, a === 'stocked' ? 'Stocked' : 'Endless'] as const)}
+                onPick={(ammo) => opt({ ammo })}
+                hint={o.ammo === 'endless' ? 'Nothing a team starts with runs out, air strikes included.' : undefined}
+              />
+              <Choice
                 label="Turn"
                 value={o.turnSeconds}
                 choices={OFFERED.turnSeconds.map((n) => [n, `${n}s`] as const)}
                 onPick={(turnSeconds) => opt({ turnSeconds })}
               />
-              <div className={styles.row}>
-                <label className={styles.label} htmlFor="slugs-map">Map</label>
-                <div className={styles.mapPick}>
-                  <div className={styles.rowControl}>
-                    <select
-                      id="slugs-map"
-                      className={styles.input}
-                      value={settings.map}
-                      onChange={(e) => set({ map: e.target.value as Settings['map'] })}
-                    >
-                      <option value="random">Random</option>
-                      {MAP_DESIGN_IDS.map((id) => (
-                        <option key={id} value={id}>{MAP_DESIGNS[id].name}</option>
-                      ))}
-                    </select>
-                    <span className={styles.hint}>
-                      {settings.map === 'random' ? 'A different map each match.' : MAP_DESIGNS[settings.map].blurb}
-                    </span>
-                  </div>
-                  {/* Random has no ground to show until the match starts and draws one. */}
-                  {settings.map !== 'random' && <MapThumb map={settings.map} seed={seed} ground={settings.ground} />}
-                </div>
-              </div>
+              <Choice
+                label="Field"
+                value={o.field}
+                choices={OFFERED.field.map((f) => [f, FIELD_NAME[f]] as const)}
+                onPick={(field) => opt({ field })}
+                hint={`${FIELD_W[o.field]} px across.${o.field === 'large' ? ' Room for long shots and big teams.' : o.field === 'small' ? ' Close quarters: every slug is in range.' : ''}`}
+              />
               <div className={styles.row}>
                 <label className={styles.label} htmlFor="slugs-theme">Ground</label>
                 <div className={styles.rowControl}>
@@ -1342,6 +1394,27 @@ function Setup({
                 choices={OFFERED.waterRise.map((n) => [n, `${n} px`] as const)}
                 onPick={(waterRise) => opt({ waterRise })}
               />
+              <Choice
+                label="Gravity"
+                value={o.gravity}
+                choices={OFFERED.gravity.map((n) => [n, GRAVITY_NAME[n]] as const)}
+                onPick={(gravity) => opt({ gravity })}
+                hint={o.gravity < 100 ? 'Half the pull: shots carry about twice as far and jumps go twice as high.' : o.gravity > 100 ? 'Half as much pull again: shots drop short and jumps are low.' : undefined}
+              />
+              <Choice
+                label="Blasts"
+                value={o.blast}
+                choices={OFFERED.blast.map((n) => [n, BLAST_NAME[n]] as const)}
+                onPick={(blast) => opt({ blast })}
+                hint={o.blast === 100 ? undefined : `Every crater is ${o.blast}% of its usual width, and hurts as far as it reaches.`}
+              />
+              <Choice
+                label="Falls"
+                value={o.falls}
+                choices={OFFERED.falls.map((n) => [n, FALLS_NAME[n]] as const)}
+                onPick={(falls) => opt({ falls })}
+                hint={o.falls === 0 ? 'A hard landing costs no health and does not end the turn.' : o.falls > 100 ? 'A hard landing costs twice the health.' : undefined}
+              />
             </>
           )}
         </>
@@ -1384,6 +1457,13 @@ const FIRST_SETUP: Settings = {
     placing: DEFAULT_OPTIONS.placing,
     crates: DEFAULT_OPTIONS.crates,
     sizes: 'mixed',
+    field: DEFAULT_OPTIONS.field,
+    gravity: DEFAULT_OPTIONS.gravity,
+    blast: DEFAULT_OPTIONS.blast,
+    falls: DEFAULT_OPTIONS.falls,
+    ammo: DEFAULT_OPTIONS.ammo,
+    fixtures: 'some',
+    outfits: 'mixed',
   },
 };
 
@@ -1490,7 +1570,7 @@ export function SlugsGame({ onClose, isSearchOpen, inviteCode }: SlugsGameProps)
       lastMap.current = map;
       setMatch((m) => ({
         id: (m?.id ?? 0) + 1,
-        driver: localDriver(matchSeed, setupsOf(from), from.perTeam, { ...from.options, map }),
+        driver: localDriver(matchSeed, setupsOf(from, matchSeed), from.perTeam, { ...from.options, map }),
         theme: from.ground === 'map' ? MAP_DESIGNS[map].theme : from.ground,
         online: null,
       }));

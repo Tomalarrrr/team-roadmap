@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
+  FIELD_W,
   BACKJUMP,
   BOOST,
   CRATE_HEALTH,
@@ -15,7 +16,6 @@ import {
   SLUG_HALF_W,
   SPEED_CAP,
   STEEL,
-  W,
   WEAPON,
   WEAPONS,
   advance,
@@ -37,6 +37,8 @@ import {
   type WeaponId,
 } from '../slugsGameLogic';
 import { MAP_DESIGN_IDS } from '../slugsMaps';
+
+const W = FIELD_W.regular;
 
 const FLOOR = 400;
 const idle: Input = { keys: 0 };
@@ -180,7 +182,9 @@ describe('every weapon, fired a few ways on flat land', () => {
         expect(s.using).toBeNull();
         expect(s.rope).toBeNull();
         expect(s.remote).toBe(-1);
-        if (before > 0) expect(s.teams[0].ammo[w], `${w} ammo`).toBe(before - 1);
+        // A boomerang its thrower catches goes back in the bag.
+        const caught = events.some((e) => e.k === 'catch');
+        if (before > 0) expect(s.teams[0].ammo[w], `${w} ammo`).toBe(caught ? before : before - 1);
         else expect(s.teams[0].ammo[w]).toBe(-1);
         // A fall's damage comes as a 'fall' and then its 'hurt'; those are held to the fall's own cap instead.
         const hurt = events.filter((e, i): e is Extract<SlugEvent, { k: 'hurt' }> => e.k === 'hurt' && events[i - 1]?.k !== 'fall');
@@ -1098,13 +1102,13 @@ describe('utilities', () => {
     const slug = s.slugs[0];
     slug.facing = 1;
     slug.aim = 0;
-    const sight = shotEnd(s, slug, 0, shotRange('shotgun'));
+    const sight = shotEnd(s, slug, 0, shotRange(s, 'shotgun'));
     expect(sight.stop).toBe('hit');
     expect(Math.abs(sight.x1 - 380)).toBeLessThanOrEqual(4);
     choose(s, 'shotgun');
     const [shot] = ofKind(press(s), 'shot');
     expect([shot.x1, shot.y1]).toEqual([sight.x1, sight.y1]);
-    expect(shotEnd(s, slug, 89, shotRange('shotgun')).stop).toBe('away');
+    expect(shotEnd(s, slug, 89, shotRange(s, 'shotgun')).stop).toBe('away');
   });
 
   it('can be switched on in flight, and the jetpack keeps flying', () => {

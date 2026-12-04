@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { BED_TOP, H, ONE, STEEL, W, advance, carve, explode, newGame, SLUG_HALF_H, type SlugsState } from '../slugsGameLogic';
+import { FIELD_W, BED_TOP, H, ONE, STEEL, advance, carve, explode, newGame, SLUG_HALF_H, type SlugsState } from '../slugsGameLogic';
+
+const W = FIELD_W.regular;
 
 /** Flat land from row `top` down, slug 0 standing on it at x 600 and the rest far off. */
 function flat(top: number): SlugsState {

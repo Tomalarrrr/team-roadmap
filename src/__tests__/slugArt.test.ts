@@ -1,7 +1,9 @@
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import { chamfer, drawJetpack, drawObject, drawProjectile, drawSlug, hash3, mineLit, paintTerrain, repaintArea, terrainPixels, valueNoise } from '../components/slugs/slugArt';
 import { THEME_IDS } from '../components/slugs/slugThemes';
-import { buildTerrain, H, W, type ProjKind } from '../slugsGameLogic';
+import { FIELD_W, buildTerrain, H, type ProjKind } from '../slugsGameLogic';
+
+const W = FIELD_W.regular;
 
 describe('noise', () => {
   it('hash3 is a pure unsigned 32-bit function of its inputs', () => {
@@ -354,6 +356,8 @@ const PROJ_KINDS: Record<ProjKind, true> = {
   shell: true, grenade: true, cluster: true, bit: true, dynamite: true, missile: true, homing: true,
   mortar: true, pod: true, seed: true, jar: true, borer: true, snail: true, stone: true,
   sticky: true, puffball: true, salt: true, hailstone: true,
+  conker: true, conkerhalf: true, plughole: true, geyser: true, mudpie: true, boomerang: true, marble: true,
+  skimmer: true, bathtub: true,
 };
 
 describe('drawProjectile', () => {
@@ -448,5 +452,36 @@ describe('drawJetpack', () => {
     const seen = new Set([drawn(false, false), drawn(true, false), drawn(false, true), drawn(true, true)]);
     expect(seen.size).toBe(4);
     expect(drawn(false, false).length).toBeLessThan(drawn(true, false).length);
+  });
+});
+
+describe('drawSlug reactions and gaze', () => {
+  const drawn = (pose: Partial<Parameters<typeof drawSlug>[1]>) => {
+    const r = recorder();
+    (r.ctx as unknown as { getTransform: () => { a: number; b: number } }).getTransform = () => ({ a: 4, b: 0 });
+    // t = 500 is between blinks, so the eyes are open.
+    drawSlug(r.ctx, { facing: 1, aim: 0, t: 500, anim: 'idle', crawl: 0, ...pose });
+    return r.log;
+  };
+  const count = (log: string[], key: string) => log.filter((l) => l.startsWith(`${key}(`)).length;
+
+  it('a dazed slug has a spiral in each eye', () => {
+    expect(count(drawn({ mood: 'dazed' }), 'lineTo') - count(drawn({}), 'lineTo')).toBe(30);
+  });
+
+  it('the eyes follow what the slug watches, mirrored with its facing, but not while it aims', () => {
+    const pupils = (log: string[]) => log.filter((l) => l.startsWith('arc(')).join(';');
+    const right = pupils(drawn({ look: { x: 1, y: 0 } }));
+    expect(right).not.toBe(pupils(drawn({ look: { x: -1, y: 0 } })));
+    expect(pupils(drawn({ facing: -1, look: { x: -1, y: 0 } }))).toBe(right);
+    expect(drawn({ anim: 'aim', look: { x: -1, y: 0 } })).toEqual(drawn({ anim: 'aim' }));
+  });
+
+  it('every reaction changes an idle face, and none reaches a slug in the air', () => {
+    const plain = drawn({}).join(';');
+    for (const mood of ['worried', 'glad', 'dismayed', 'dazed'] as const) {
+      expect(drawn({ mood }).join(';'), mood).not.toBe(plain);
+      expect(drawn({ anim: 'jump', mood }), mood).toEqual(drawn({ anim: 'jump' }));
+    }
   });
 });

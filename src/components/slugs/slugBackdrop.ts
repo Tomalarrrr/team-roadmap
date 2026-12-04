@@ -55,17 +55,19 @@ export const HAZE = [0.68, 0.5, 0.36] as const;
 /** Far, middle and near skyline colours: the theme's hills with the haze over them, and less light-and-shade the further back. */
 export function layerTones(theme: ThemeId): LayerTone[] {
   const th = THEMES[theme];
+  return th.hills.map((hex, i) => setBack(th, rgbOf(hex), i));
+}
+
+/** A colour set back to skyline layer `i` (0 far, 2 near): hazed, with the light and shade that depth leaves it. */
+function setBack(th: Theme, c: RGB, i: number): LayerTone {
   const haze = rgbOf(th.haze);
-  const sky = rgbOf(th.skyTop);
-  return th.hills.map((hex, i) => {
-    const body = mix(rgbOf(hex), haze, HAZE[i]);
-    const relief = 1 - HAZE[i];
-    return {
-      body,
-      lit: mix(body, mix(haze, WHITE, 0.5), 0.3 * relief),
-      shade: mix(body, mix(sky, [0, 0, 0], 0.55), 0.32 * relief),
-    };
-  });
+  const body = mix(c, haze, HAZE[i]);
+  const relief = 1 - HAZE[i];
+  return {
+    body,
+    lit: mix(body, mix(haze, WHITE, 0.5), 0.3 * relief),
+    shade: mix(body, mix(rgbOf(th.skyTop), [0, 0, 0], 0.55), 0.32 * relief),
+  };
 }
 
 // Noise that repeats every view width, so the layers tile
@@ -3358,6 +3360,2061 @@ function paintSpires(s: Scene): void {
   mist(nc, w, h * 0.86, h, haze, 0.3);
 }
 
+/** Fill a closed polygon from x, y pairs. */
+function poly(ctx: CanvasRenderingContext2D, pts: readonly number[]): void {
+  ctx.beginPath();
+  ctx.moveTo(pts[0], pts[1]);
+  for (let q = 2; q < pts.length; q += 2) ctx.lineTo(pts[q], pts[q + 1]);
+  ctx.closePath();
+  ctx.fill();
+}
+
+/** Round heads on a baseline, `lift` above it: scoops, gumdrop hills, heaps. */
+function domeLine(w: number, base: number, domes: readonly { x: number; r: number; lift: number; flat: number }[]): Line {
+  return sampleLine(w, (x) => {
+    let top = 0;
+    for (const d of domes) {
+      const a = apart(x, d.x, w);
+      if (a < d.r) top = Math.max(top, d.lift + d.r * d.flat * Math.sqrt(1 - (a / d.r) ** 2));
+    }
+    return base - top;
+  });
+}
+
+// Sweet shop
+
+/**
+ * A tiered cake: each tier lit down its left and shaded down its right, with
+ * icing over its top edge that runs down in rounded drips, and a cherry.
+ */
+function cake(ctx: CanvasRenderingContext2D, x: number, y: number, s: number, sponge: LayerTone, icing: LayerTone, cherry: RGB, rnd: Rnd, k: number): void {
+  const tiers = 3;
+  let bottom = y;
+  let half = s * 0.5;
+  for (let t = 0; t < tiers; t++) {
+    const th = s * (0.3 - t * 0.04);
+    const top = bottom - th;
+    ctx.fillStyle = css(sponge.body);
+    ctx.fillRect(x - half, top, half * 2, th);
+    ctx.fillStyle = css(sponge.lit, 0.7);
+    ctx.fillRect(x - half, top, half * 0.25, th);
+    ctx.fillStyle = css(sponge.shade, 0.8);
+    ctx.fillRect(x + half * 0.7, top, half * 0.3, th);
+    // The icing: a cap over the edge and a drip every so often, each its own length.
+    const drips = new Path2D();
+    const band = th * 0.22;
+    drips.rect(x - half * 1.03, top - band * 0.25, half * 2.06, band);
+    const n = 5 + Math.floor(rnd(t, k) * 3);
+    for (let d = 0; d < n; d++) {
+      const dx = x - half + ((d + 0.5) / n) * half * 2;
+      const dr = half * (0.06 + rnd(t * 9 + d, k + 1) * 0.05);
+      const len = band + th * (0.1 + rnd(t * 9 + d, k + 2) * 0.35);
+      drips.rect(dx - dr, top, dr * 2, len - dr);
+      drips.moveTo(dx + dr, top + len - dr);
+      drips.arc(dx, top + len - dr, dr, 0, Math.PI);
+    }
+    ctx.fillStyle = css(icing.body);
+    ctx.fill(drips);
+    ctx.fillStyle = css(icing.lit, 0.8);
+    ctx.fillRect(x - half * 1.03, top - band * 0.25, half * 2.06, band * 0.35);
+    bottom = top;
+    half *= 0.72;
+  }
+  const r = s * 0.06;
+  ctx.fillStyle = css(cherry);
+  ctx.beginPath();
+  ctx.arc(x, bottom - r * 0.8, r, 0, TAU);
+  ctx.fill();
+  ctx.fillStyle = css(mix(cherry, WHITE, 0.45));
+  ctx.beginPath();
+  ctx.arc(x - r * 0.35, bottom - r * 1.15, r * 0.3, 0, TAU);
+  ctx.fill();
+}
+
+/** A lollipop on its stick: a disc wound with a spiral of the second colour, lit upper left. */
+function lollipop(ctx: CanvasRenderingContext2D, x: number, y: number, hgt: number, stick: LayerTone, a: LayerTone, b: RGB, rnd: Rnd, i: number): void {
+  const r = hgt * (0.2 + rnd(i, 1) * 0.08);
+  const cy = y - hgt + r;
+  const lean = (rnd(i, 2) - 0.5) * hgt * 0.12;
+  ctx.strokeStyle = css(stick.lit);
+  ctx.lineWidth = Math.max(1, hgt * 0.035);
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.lineTo(x + lean, cy);
+  ctx.stroke();
+  const cx = x + lean;
+  ctx.fillStyle = css(a.body);
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, TAU);
+  ctx.fill();
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, TAU);
+  ctx.clip();
+  ctx.strokeStyle = css(b);
+  ctx.lineWidth = r * 0.22;
+  ctx.beginPath();
+  const turn = rnd(i, 3) * TAU;
+  for (let t = 0; t <= 1; t += 0.02) {
+    const ang = turn + t * TAU * 2.6;
+    const rr = r * t;
+    if (t === 0) ctx.moveTo(cx, cy);
+    else ctx.lineTo(cx + Math.cos(ang) * rr, cy + Math.sin(ang) * rr);
+  }
+  ctx.stroke();
+  // Round, so its light falls off across it: lit high on the left, shade low on the right.
+  ctx.fillStyle = css(a.shade, 0.45);
+  ctx.beginPath();
+  ctx.arc(cx + r * 0.35, cy + r * 0.35, r, 0, TAU);
+  ctx.rect(cx - r * 2, cy - r * 2, r * 4, r * 4);
+  ctx.fill('evenodd');
+  ctx.fillStyle = css(a.lit, 0.55);
+  ctx.beginPath();
+  ctx.ellipse(cx - r * 0.42, cy - r * 0.45, r * 0.28, r * 0.17, -0.7, 0, TAU);
+  ctx.fill();
+  ctx.restore();
+}
+
+/** A candy cane stood in the ground: a crook of the light colour, banded across in the stripe colour. */
+function candyCane(ctx: CanvasRenderingContext2D, x: number, y: number, hgt: number, flip: boolean, cane: LayerTone, stripe: RGB): void {
+  const r = hgt * 0.16;
+  const thick = hgt * 0.085;
+  const dir = flip ? -1 : 1;
+  const path = new Path2D();
+  path.moveTo(x, y);
+  path.lineTo(x, y - hgt + r);
+  path.arc(x + r * dir, y - hgt + r, r, flip ? 0 : Math.PI, flip ? -Math.PI * 1.25 : Math.PI * 2.25, flip);
+  ctx.lineCap = 'butt';
+  ctx.lineWidth = thick;
+  ctx.strokeStyle = css(cane.body);
+  ctx.stroke(path);
+  ctx.setLineDash([thick * 0.9, thick * 0.9]);
+  ctx.strokeStyle = css(stripe);
+  ctx.stroke(path);
+  ctx.setLineDash([]);
+  // The stick's own light down its left, shade down its right.
+  ctx.lineWidth = thick * 0.28;
+  ctx.strokeStyle = css(cane.lit, 0.55);
+  ctx.beginPath();
+  ctx.moveTo(x - thick * 0.3, y);
+  ctx.lineTo(x - thick * 0.3, y - hgt + r);
+  ctx.stroke();
+  ctx.strokeStyle = css(cane.shade, 0.45);
+  ctx.beginPath();
+  ctx.moveTo(x + thick * 0.32, y);
+  ctx.lineTo(x + thick * 0.32, y - hgt + r);
+  ctx.stroke();
+}
+
+/** A gumdrop: a sugared dome on a flat foot, lit on its left shoulder. */
+function gumdrop(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, tone: LayerTone, rnd: Rnd, i: number): void {
+  const hgt = r * (1.1 + rnd(i, 4) * 0.3);
+  const shape = new Path2D();
+  shape.moveTo(x - r, y);
+  shape.bezierCurveTo(x - r * 1.02, y - hgt * 0.7, x - r * 0.55, y - hgt, x, y - hgt);
+  shape.bezierCurveTo(x + r * 0.55, y - hgt, x + r * 1.02, y - hgt * 0.7, x + r, y);
+  shape.closePath();
+  ctx.fillStyle = css(tone.body);
+  ctx.fill(shape);
+  ctx.save();
+  ctx.clip(shape);
+  ctx.fillStyle = css(tone.shade, 0.6);
+  ctx.beginPath();
+  ctx.ellipse(x + r * 0.75, y - hgt * 0.3, r * 0.65, hgt, 0, 0, TAU);
+  ctx.fill();
+  ctx.fillStyle = css(tone.lit, 0.6);
+  ctx.beginPath();
+  ctx.ellipse(x - r * 0.4, y - hgt * 0.7, r * 0.22, hgt * 0.18, -0.6, 0, TAU);
+  ctx.fill();
+  // Sugar grains catching the light.
+  ctx.fillStyle = css(mix(tone.lit, WHITE, 0.4), 0.7);
+  for (let g = 0; g < 14; g++) {
+    const gx = x + (rnd(i * 20 + g, 5) - 0.5) * r * 1.7;
+    const gy = y - rnd(i * 20 + g, 6) * hgt * 0.95;
+    ctx.fillRect(gx, gy, Math.max(1, r * 0.06), Math.max(1, r * 0.06));
+  }
+  ctx.restore();
+}
+
+function paintSweets(s: Scene): void {
+  const { w, h, rnd, tones, haze, th } = s;
+  const icing = rgbOf(th.crust);
+  const cream = rgbOf(th.crustLight);
+  const jam = rgbOf(th.accent);
+  const mint = rgbOf(th.hills[1]);
+  const lemon = rgbOf(th.flecks[2]);
+  const sponge = rgbOf(th.soil[2]);
+
+  // Far: a range of ice-cream scoops, and tiered cakes standing up out of them like buttes.
+  for (let c = 0; c < 3; c++) {
+    if (rnd(c, 70) < 0.25) continue;
+    const s0 = h * (0.26 + rnd(c, 71) * 0.12);
+    wrapped(w, ((c + 0.2 + rnd(c, 72) * 0.6) * w) / 3, (x) => cake(s.far, x, h * 0.64, s0, setBack(th, sponge, 0), setBack(th, icing, 0), mix(jam, haze, HAZE[0]), rnd, 80 + c * 3));
+  }
+  const scoops = Array.from({ length: 9 }, (_, i) => ({ x: ((i + rnd(i, 60) * 0.6) * w) / 9, r: h * (0.06 + rnd(i, 61) * 0.07), lift: h * rnd(i, 62) * 0.02, flat: 0.85 }));
+  const fl = domeLine(w, h * 0.66, scoops);
+  land(s.far, w, fl, h, tones[0], 0.4, 0.4);
+  mist(s.far, w, h * 0.58, h * 0.74, haze, 0.55);
+
+  // Middle: mint hills planted with gumdrops and lollipops.
+  const ml = sampleLine(w, (x) => h * 0.76 - h * 0.07 * fbm(x, w, 4, 3, s.seed + 3));
+  const mt = tones[1];
+  land(s.mid, w, ml, h, mt, 0.45, 0.35);
+  const midPops = [setBack(th, icing, 1), setBack(th, lemon, 1), setBack(th, jam, 1)];
+  const midCream = mix(cream, haze, HAZE[1]);
+  const stickMid = setBack(th, cream, 1);
+  for (let i = 0; i < 11; i++) {
+    const px = ((i + rnd(i, 90)) * w) / 11;
+    const kind = rnd(i, 91);
+    wrapped(w, px, (x) => {
+      const gy = yAt(ml, w, x) + h * 0.006;
+      if (kind < 0.55) lollipop(s.mid, x, gy, h * (0.12 + rnd(i, 92) * 0.08), stickMid, midPops[i % 3], midCream, rnd, 100 + i);
+      else gumdrop(s.mid, x, gy, h * (0.022 + rnd(i, 93) * 0.015), midPops[(i + 1) % 3], rnd, 120 + i);
+    });
+  }
+  mist(s.mid, w, h * 0.74, h * 0.9, haze, 0.35);
+
+  // Near: a biscuit bank, docked in rows of holes, with candy canes and big lollipops along its top.
+  const nl = sampleLine(w, (x) => h * 0.87 - h * 0.05 * fbm(x, w, 3, 3, s.seed + 5));
+  const nt = tones[2];
+  land(s.near, w, nl, h, nt, 0.45, 0.4);
+  s.near.save();
+  s.near.globalCompositeOperation = 'source-atop';
+  s.near.fillStyle = css(nt.shade, 0.55);
+  const dock = h * 0.03;
+  for (let row = 0; row < 4; row++) {
+    for (let x = (row & 1) * dock * 0.5; x < w; x += dock) {
+      const y = yAt(nl, w, x) + dock * (0.7 + row);
+      s.near.beginPath();
+      s.near.arc(x, y, h * 0.0035, 0, TAU);
+      s.near.fill();
+    }
+  }
+  s.near.restore();
+  const nearPops = [setBack(th, icing, 2), setBack(th, mint, 2), setBack(th, lemon, 2)];
+  const cane = setBack(th, cream, 2);
+  const stripe = mix(jam, haze, HAZE[2]);
+  for (let i = 0; i < 6; i++) {
+    const px = ((i + rnd(i, 95)) * w) / 6;
+    const kind = rnd(i, 96);
+    wrapped(w, px, (x) => {
+      const gy = yAt(nl, w, x) + h * 0.01;
+      if (kind < 0.5) candyCane(s.near, x, gy, h * (0.2 + rnd(i, 97) * 0.1), rnd(i, 98) < 0.5, cane, stripe);
+      else if (kind < 0.8) lollipop(s.near, x, gy, h * (0.22 + rnd(i, 99) * 0.08), cane, nearPops[i % 3], mix(cream, haze, HAZE[2]), rnd, 140 + i);
+      else gumdrop(s.near, x, gy, h * 0.04, nearPops[(i + 2) % 3], rnd, 160 + i);
+    });
+  }
+  mist(s.near, w, h * 0.88, h, haze, 0.25);
+}
+
+// Moon
+
+/**
+ * The sky of an airless place: stars right down to the horizon, none
+ * twinkling, and the home planet hanging over it, lit from the same sun as
+ * the land, its night side turned away. Painted on the sky layer, which the
+ * screen never slides, so the planet stays put.
+ */
+interface SkyFrame {
+  sky: CanvasRenderingContext2D;
+  th: Theme;
+  w: number;
+  h: number;
+  /** The sky's y at the far skyline's foot. */
+  horizon: number;
+  /** The landscape height the scenery was painted for; things in the sky are sized from it, as the skyline is. */
+  unit: number;
+  rnd: Rnd;
+}
+
+function paintSpace({ sky, th, w, horizon, unit, rnd }: SkyFrame): void {
+  const star = mix(WHITE, rgbOf(th.crustLight), 0.3);
+  const dot = Math.max(1, unit / 500);
+  const n = Math.round((w * horizon) / 700);
+  for (let i = 0; i < n; i++) {
+    const x = rnd(i, 300) * w;
+    const y = rnd(i, 301) ** 1.2 * horizon;
+    const r = dot * (0.35 + rnd(i, 302) ** 5 * 1.1);
+    sky.fillStyle = css(star, (0.25 + rnd(i, 303) * 0.75) * (1 - (y / horizon) * 0.55));
+    sky.beginPath();
+    sky.arc(x, y, r, 0, TAU);
+    sky.fill();
+  }
+  const sea = rgbOf(th.water);
+  const cloud = mix(WHITE, star, 0.4);
+  const night = mix(rgbOf(th.skyTop), sea, 0.12);
+  const ex = w * (0.62 + rnd(0, 304) * 0.2);
+  const ey = horizon * 0.34;
+  const er = unit * 0.1;
+  const disc = new Path2D();
+  disc.arc(ex, ey, er, 0, TAU);
+  sky.save();
+  sky.clip(disc);
+  const g = sky.createRadialGradient(ex - er * 0.45, ey - er * 0.45, er * 0.1, ex, ey, er * 1.1);
+  g.addColorStop(0, css(mix(sea, WHITE, 0.45)));
+  g.addColorStop(1, css(mix(sea, WHITE, 0.1)));
+  sky.fillStyle = g;
+  sky.fillRect(ex - er, ey - er, er * 2, er * 2);
+  // Land under the weather: paler masses where the sea gives out.
+  sky.fillStyle = css(mix(sea, rgbOf(th.crustLight), 0.55), 0.8);
+  for (let b = 0; b < 3; b++) {
+    const bx = ex + (rnd(b, 311) - 0.6) * er * 1.2;
+    const by = ey + (rnd(b, 312) - 0.5) * er * 1.2;
+    for (let q = 0; q < 5; q++) {
+      sky.beginPath();
+      sky.ellipse(bx + (rnd(b * 5 + q, 313) - 0.5) * er * 0.5, by + (rnd(b * 5 + q, 314) - 0.3) * er * 0.6, er * (0.12 + rnd(b * 5 + q, 315) * 0.14), er * (0.08 + rnd(b * 5 + q, 316) * 0.1), rnd(b, 317) * 3, 0, TAU);
+      sky.fill();
+    }
+  }
+  // Weather: long wisps drawn out along the planet's turn.
+  for (let b = 0; b < 16; b++) {
+    sky.fillStyle = css(cloud, 0.45 + rnd(b, 307) * 0.4);
+    sky.beginPath();
+    sky.ellipse(ex + (rnd(b, 306) - 0.5) * er * 1.8, ey + (rnd(b, 305) - 0.5) * er * 1.8, er * (0.12 + rnd(b, 309) * 0.3), er * (0.03 + rnd(b, 308) * 0.05), (rnd(b, 310) - 0.5) * 0.6, 0, TAU);
+    sky.fill();
+  }
+  // The night side: a disc of dark laid over from the lower right leaves a lit gibbous.
+  sky.fillStyle = css(night, 0.92);
+  sky.beginPath();
+  sky.arc(ex + er * 0.85, ey + er * 0.6, er * 1.15, 0, TAU);
+  sky.fill();
+  sky.restore();
+  sky.strokeStyle = css(mix(sea, WHITE, 0.6), 0.5);
+  sky.lineWidth = Math.max(1, er * 0.04);
+  sky.beginPath();
+  sky.arc(ex, ey, er, Math.PI * 0.6, Math.PI * 1.85);
+  sky.stroke();
+}
+
+/**
+ * A crater on the plain seen from low down: a flattened bowl, its near wall
+ * in shade and its far wall lit, inside a raised lip.
+ */
+function crater(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, tone: LayerTone): void {
+  const ry = r * 0.24;
+  const bowl = new Path2D();
+  bowl.ellipse(x, y, r, ry, 0, 0, TAU);
+  ctx.fillStyle = css(tone.lit, 0.55);
+  ctx.beginPath();
+  ctx.ellipse(x, y + ry * 0.12, r * 1.12, ry * 1.4, 0, 0, TAU);
+  ctx.fill();
+  ctx.save();
+  ctx.clip(bowl);
+  ctx.fillStyle = css(mix(tone.shade, [0, 0, 0], 0.25));
+  ctx.fill(bowl);
+  ctx.fillStyle = css(tone.body);
+  ctx.beginPath();
+  ctx.ellipse(x + r * 0.32, y + ry * 0.2, r * 0.92, ry * 0.95, 0, 0, TAU);
+  ctx.fill();
+  ctx.fillStyle = css(tone.lit, 0.75);
+  ctx.beginPath();
+  ctx.ellipse(x + r * 0.7, y + ry * 0.1, r * 0.4, ry * 0.85, 0, 0, TAU);
+  ctx.fill();
+  ctx.restore();
+}
+
+/** A boulder: a lumpy round lit high on the left, with its hard shadow thrown down to the right. */
+function boulder(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, tone: LayerTone, rnd: Rnd, i: number): void {
+  const shape = new Path2D();
+  const n = 9;
+  for (let k = 0; k < n; k++) {
+    const a = (k / n) * TAU;
+    const rr = r * (0.8 + rnd(i * 10 + k, 320) * 0.35);
+    const px = x + Math.cos(a) * rr * 1.15;
+    const py = y - r * 0.75 + Math.sin(a) * rr * (a > 0 && a < Math.PI ? 0.75 : 1);
+    if (k === 0) shape.moveTo(px, py);
+    else shape.lineTo(px, py);
+  }
+  shape.closePath();
+  ctx.fillStyle = css(mix(tone.shade, [0, 0, 0], 0.3), 0.6);
+  ctx.beginPath();
+  ctx.ellipse(x + r * 1.2, y, r * 1.5, r * 0.2, 0, 0, TAU);
+  ctx.fill();
+  ctx.fillStyle = css(tone.body);
+  ctx.fill(shape);
+  ctx.save();
+  ctx.clip(shape);
+  ctx.fillStyle = css(tone.shade);
+  ctx.beginPath();
+  ctx.ellipse(x + r * 0.7, y - r * 0.2, r * 0.9, r * 1.1, 0, 0, TAU);
+  ctx.fill();
+  ctx.fillStyle = css(tone.lit, 0.8);
+  ctx.beginPath();
+  ctx.ellipse(x - r * 0.45, y - r * 1.1, r * 0.5, r * 0.32, -0.5, 0, TAU);
+  ctx.fill();
+  ctx.restore();
+}
+
+function paintMoon(s: Scene): void {
+  const { w, h, rnd, tones, haze, seed } = s;
+  // Old rounded highlands, sunlit faces sharp against their shadows: no air to soften either.
+  const peaks = peaksAlong(w, 6, h * 0.03, h * 0.12, rnd, 330);
+  const fl = rangeLine(w, h * 0.67, peaks, h * 0.008, seed);
+  land(s.far, w, fl, h, tones[0], 0.5, 0.35);
+  flanks(s.far, w, fl, peaks, h, tones[0], 0.55, rnd, 340);
+  mist(s.far, w, h * 0.62, h * 0.8, haze, 0.35);
+
+  // The plain, its craters flattened by distance, larger the nearer they lie.
+  const ml = sampleLine(w, (x) => h * 0.76 - h * 0.035 * fbm(x, w, 5, 3, seed + 3));
+  const mt = tones[1];
+  land(s.mid, w, ml, h, mt, 0.45, 0.4);
+  for (let i = 0; i < 16; i++) {
+    const depth = rnd(i, 350);
+    const px = rnd(i, 351) * w;
+    const r = h * (0.015 + depth * 0.05) * (0.6 + rnd(i, 352) * 0.8);
+    wrapped(w, px, (x) => crater(s.mid, x, yAt(ml, w, x) + h * 0.012 + depth * h * 0.14, r, mt));
+  }
+  // A ring wall standing up on the skyline, its far wall showing over its near rim.
+  const rx = rnd(0, 353) * w;
+  const rr = h * 0.11;
+  wrapped(w, rx, (x) => {
+    const y = yAt(ml, w, x) + h * 0.008;
+    s.mid.fillStyle = css(mt.body);
+    poly(s.mid, [x - rr * 1.4, y + 2, x - rr * 0.95, y - h * 0.035, x - rr * 0.7, y - h * 0.04, x + rr * 0.8, y - h * 0.032, x + rr * 1.05, y - h * 0.028, x + rr * 1.5, y + 2]);
+    s.mid.fillStyle = css(mt.lit, 0.7);
+    poly(s.mid, [x - rr * 1.4, y + 2, x - rr * 0.95, y - h * 0.035, x - rr * 0.7, y - h * 0.04, x - rr * 0.6, y - h * 0.02, x - rr * 1.1, y + 2]);
+    s.mid.fillStyle = css(mt.shade, 0.8);
+    poly(s.mid, [x + rr * 0.8, y - h * 0.032, x + rr * 1.05, y - h * 0.028, x + rr * 1.5, y + 2, x + rr * 0.9, y + 2]);
+    crater(s.mid, x, y - h * 0.026, rr * 0.85, mt);
+  });
+  mist(s.mid, w, h * 0.74, h * 0.95, haze, 0.25);
+
+  const nl = sampleLine(w, (x) => h * 0.9 - h * 0.05 * fbm(x, w, 3, 3, seed + 5));
+  const nt = tones[2];
+  land(s.near, w, nl, h, nt, 0.5, 0.45);
+  for (let i = 0; i < 6; i++) {
+    const px = rnd(i, 360) * w;
+    wrapped(w, px, (x) => crater(s.near, x, yAt(nl, w, x) + h * (0.02 + rnd(i, 361) * 0.05), h * (0.04 + rnd(i, 362) * 0.05), nt));
+  }
+  for (let i = 0; i < 14; i++) {
+    const px = rnd(i, 363) * w;
+    const r = h * (0.006 + rnd(i, 364) ** 2 * 0.03);
+    wrapped(w, px, (x) => boulder(s.near, x, yAt(nl, w, x) + r * 0.3 + rnd(i, 365) * h * 0.04, r, nt, rnd, 400 + i));
+  }
+}
+
+// Jungle ruins
+
+/**
+ * A stepped temple: tiers narrowing to a shrine with a dark doorway, a stair
+ * up the middle, each tier's top lit and its right end in shade. Leaf clumps
+ * have taken some of the ledges.
+ */
+function temple(ctx: CanvasRenderingContext2D, x: number, y: number, s: number, tone: LayerTone, leaf: LayerTone, rnd: Rnd, k: number): void {
+  const tiers = 5 + Math.floor(rnd(0, k) * 2);
+  const tierH = (s * 0.62) / tiers;
+  const body = new Path2D();
+  const lit = new Path2D();
+  const dark = new Path2D();
+  const stair = new Path2D();
+  const treads = new Path2D();
+  const ls = new Path2D();
+  const lb = new Path2D();
+  const ll = new Path2D();
+  let half = s * 0.75;
+  let bottom = y;
+  for (let t = 0; t < tiers; t++) {
+    const top = bottom - tierH;
+    body.rect(x - half, top, half * 2, tierH + 1);
+    lit.rect(x - half, top, half * 2, Math.max(1, tierH * 0.14));
+    lit.rect(x - half, top, half * 0.08, tierH);
+    dark.rect(x + half * 0.84, top, half * 0.16, tierH);
+    dark.rect(x - half, bottom - tierH * 0.18, half * 2, tierH * 0.18);
+    // Overgrown: a fringe on part of some ledges.
+    if (rnd(t, k + 1) < 0.6) {
+      const from = x - half + rnd(t, k + 2) * half * 1.2;
+      for (let q = 0; q < 4; q++) {
+        const r = tierH * (0.25 + rnd(t * 5 + q, k + 3) * 0.3);
+        clump(ls, lb, ll, from + q * r * 1.4, top + r * 0.1, r, 0.4);
+      }
+    }
+    bottom = top;
+    half -= s * 0.1;
+  }
+  const sw = s * 0.11;
+  stair.rect(x - sw, bottom, sw * 2, y - bottom);
+  for (let ty = y; ty > bottom; ty -= tierH * 0.25) treads.rect(x - sw, ty - Math.max(1, tierH * 0.05), sw * 2, Math.max(1, tierH * 0.05));
+  const shrineW = half * 0.75;
+  const shrineTop = bottom - tierH * 1.4;
+  body.rect(x - shrineW, shrineTop, shrineW * 2, tierH * 1.4 + 1);
+  body.rect(x - shrineW * 1.12, shrineTop - tierH * 0.25, shrineW * 2.24, tierH * 0.25);
+  lit.rect(x - shrineW * 1.12, shrineTop - tierH * 0.25, shrineW * 2.24, Math.max(1, tierH * 0.1));
+  dark.rect(x + shrineW * 0.75, shrineTop, shrineW * 0.25, tierH * 1.4);
+  const door = new Path2D();
+  door.rect(x - shrineW * 0.28, shrineTop + tierH * 0.45, shrineW * 0.56, tierH * 0.95);
+  ctx.fillStyle = css(tone.body);
+  ctx.fill(body);
+  ctx.fillStyle = css(mix(tone.body, tone.lit, 0.4));
+  ctx.fill(stair);
+  ctx.fillStyle = css(tone.lit, 0.75);
+  ctx.fill(lit);
+  ctx.fillStyle = css(tone.shade, 0.75);
+  ctx.fill(dark);
+  ctx.fill(treads);
+  ctx.fillStyle = css(mix(tone.shade, [0, 0, 0], 0.35));
+  ctx.fill(door);
+  fillClumps(ctx, leaf, ls, lb, ll);
+}
+
+/** A tree standing clear above the canopy: a bare trunk and a broad flat crown. */
+function emergent(ctx: CanvasRenderingContext2D, x: number, y: number, hgt: number, tone: LayerTone, rnd: Rnd, i: number): void {
+  const top = y - hgt;
+  ctx.strokeStyle = css(tone.shade);
+  ctx.lineWidth = Math.max(1, hgt * 0.035);
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.quadraticCurveTo(x + (rnd(i, 1) - 0.5) * hgt * 0.15, y - hgt * 0.5, x, top + hgt * 0.1);
+  ctx.moveTo(x, top + hgt * 0.16);
+  ctx.lineTo(x - hgt * 0.2, top + hgt * 0.04);
+  ctx.moveTo(x, top + hgt * 0.16);
+  ctx.lineTo(x + hgt * 0.22, top + hgt * 0.06);
+  ctx.stroke();
+  const shade = new Path2D();
+  const body = new Path2D();
+  const lit = new Path2D();
+  const span = hgt * (0.3 + rnd(i, 2) * 0.12);
+  for (let k = 0; k < 7; k++) {
+    const t = k / 6 - 0.5;
+    const r = hgt * (0.07 + rnd(i * 8 + k, 3) * 0.04) * (1 - Math.abs(t) * 0.6);
+    clump(shade, body, lit, x + t * span * 1.6, top + Math.abs(t) * hgt * 0.06 - r * 0.2, r, -t * 1.4 + 0.3);
+  }
+  fillClumps(ctx, tone, shade, body, lit);
+}
+
+function paintTemples(s: Scene): void {
+  const { w, h, rnd, tones, haze, seed, th } = s;
+  // Karst towers far off, sheer and round-topped under their forest, standing in their own steam.
+  const towers = Array.from({ length: 11 }, (_, i) => ({ x: ((i + rnd(i, 500) * 0.7) * w) / 11, r: h * (0.025 + rnd(i, 501) * 0.035), lift: 0, flat: 2.2 + rnd(i, 502) * 2.2 }));
+  const fl = domeLine(w, h * 0.7, towers);
+  land(s.far, w, fl, h, tones[0], 0.4, 0.3);
+  bushes(s.far, w, (x) => yAt(fl, w, x) + h * 0.004, 0, w, h * 0.008, tones[0], rnd, 505);
+  mist(s.far, w, h * 0.55, h * 0.75, haze, 0.7);
+
+  // The canopy, and the temples that still stand clear of it.
+  const mt = tones[1];
+  const stone = setBack(th, mix(rgbOf(th.details[0].colors[0]), rgbOf(th.hills[1]), 0.15), 1);
+  const leaf = greened(mt, mix(rgbOf(th.crust), haze, HAZE[1]), 0.35);
+  const cx = rnd(0, 520) * w;
+  wrapped(w, cx, (x) => temple(s.mid, x, h * 0.84, h * 0.4, stone, leaf, rnd, 530));
+  wrapped(w, cx + w * (0.45 + rnd(1, 520) * 0.15), (x) => temple(s.mid, x, h * 0.85, h * 0.26, stone, leaf, rnd, 540));
+  const ml = sampleLine(w, (x) => h * 0.8 - h * 0.05 * fbm(x, w, 6, 3, seed + 3));
+  land(s.mid, w, ml, h, mt, 0.35);
+  // The canopy in two tiers: a back one higher and paler, then the near crowns over it.
+  const back: LayerTone = { body: mix(leaf.body, tones[0].body, 0.35), lit: mix(leaf.lit, tones[0].lit, 0.35), shade: mix(leaf.shade, tones[0].shade, 0.35) };
+  bushes(s.mid, w, (x) => yAt(ml, w, x) - h * 0.012, 0, w, h * 0.03, back, rnd, 545);
+  for (let i = 0; i < 7; i++) {
+    const px = ((i + rnd(i, 560)) * w) / 7;
+    if (apart(px, cx, w) < h * 0.3) continue;
+    wrapped(w, px, (x) => emergent(s.mid, x, yAt(ml, w, x) + h * 0.02, h * (0.16 + rnd(i, 561) * 0.1), leaf, rnd, 570 + i));
+  }
+  bushes(s.mid, w, (x) => yAt(ml, w, x) + h * 0.014, 0, w, h * 0.034, leaf, rnd, 550);
+  mist(s.mid, w, h * 0.76, h * 0.95, haze, 0.4);
+
+  // Close by: a bank of big leaves and palms, and a toppled column.
+  const nt = tones[2];
+  const nl = sampleLine(w, (x) => h * 0.91 - h * 0.05 * fbm(x, w, 4, 3, seed + 5));
+  land(s.near, w, nl, h, nt, 0.4, 0.3);
+  const nearLeaf = greened(nt, mix(rgbOf(th.crust), haze, HAZE[2]), 0.3);
+  const bark = mix(rgbOf(th.soil[1]), haze, HAZE[2]);
+  for (let i = 0; i < 6; i++) {
+    const px = ((i + rnd(i, 580)) * w) / 6;
+    const sz = h * (0.1 + rnd(i, 581) * 0.1);
+    wrapped(w, px, (x) => palm(s.near, x, yAt(nl, w, x) + sz * 0.05, sz, (rnd(i, 582) - 0.5) * 0.9, nearLeaf, bark, rnd, 590 + i));
+  }
+  const near = setBack(th, rgbOf(th.details[0].colors[0]), 2);
+  const colX = rnd(2, 583) * w;
+  wrapped(w, colX, (x) => {
+    const y = yAt(nl, w, x) + h * 0.004;
+    const cw = h * 0.035;
+    for (let d = 0; d < 3; d++) {
+      const dx = x + d * cw * 2.15;
+      s.near.fillStyle = css(near.body);
+      s.near.fillRect(dx, y - cw * 1.6, cw * 2, cw * 1.6);
+      s.near.fillStyle = css(near.lit, 0.7);
+      s.near.fillRect(dx, y - cw * 1.6, cw * 2, cw * 0.2);
+      s.near.fillStyle = css(near.shade, 0.8);
+      s.near.fillRect(dx + cw * 1.7, y - cw * 1.6, cw * 0.3, cw * 1.6);
+    }
+  });
+  bushes(s.near, w, (x) => yAt(nl, w, x) + h * 0.02, 0, w, h * 0.04, nearLeaf, rnd, 600);
+  mist(s.near, w, h * 0.88, h, haze, 0.25);
+}
+
+// Desert dunes
+
+interface Dune {
+  x: number;
+  height: number;
+  /** Length of the long windward slope, rising to the crest from the left. */
+  up: number;
+  /** Length of the short steep slip face, falling away to the right. */
+  down: number;
+}
+
+function duneLine(w: number, base: number, dunes: readonly Dune[], seed: number): Line {
+  return sampleLine(w, (x) => {
+    let top = 0;
+    for (const d of dunes) {
+      const at = ((((x - d.x) % w) + w * 1.5) % w) - w / 2;
+      if (at > -d.up && at <= 0) top = Math.max(top, d.height * (1 + at / d.up) ** 1.4);
+      else if (at > 0 && at < d.down) top = Math.max(top, d.height * (1 - at / d.down) ** 0.75);
+    }
+    return base - top - base * 0.004 * fbm(x, w, 40, 2, seed);
+  });
+}
+
+/** A row of dunes: filled, and each slip face laid in shade, the line between sharp along the crest. */
+function duneRow(ctx: CanvasRenderingContext2D, w: number, base: number, dunes: readonly Dune[], tone: LayerTone, shade: number, seed: number): Line {
+  const l = duneLine(w, base, dunes, seed);
+  land(ctx, w, l, ctx.canvas.height, tone, 0.5, 0.3);
+  ctx.save();
+  ctx.globalCompositeOperation = 'source-atop';
+  ctx.fillStyle = css(tone.shade, shade);
+  for (const d of dunes) {
+    wrapped(w, d.x, (x) => {
+      ctx.beginPath();
+      ctx.moveTo(x, yAt(l, w, x));
+      for (let dx = l.step; dx < d.down; dx += l.step) ctx.lineTo(x + dx, yAt(l, w, x + dx));
+      const foot = yAt(l, w, x + d.down);
+      ctx.lineTo(x + d.down, foot + d.height * 0.6);
+      ctx.quadraticCurveTo(x + d.down * 0.2, foot + d.height * 0.4, x, yAt(l, w, x) + d.height * 0.05);
+      ctx.fill();
+    });
+  }
+  ctx.restore();
+  return l;
+}
+
+function dunesAlong(w: number, count: number, low: number, high: number, rnd: Rnd, k: number): Dune[] {
+  return Array.from({ length: count }, (_, i) => {
+    const height = low + (high - low) * rnd(i, k);
+    return { x: ((i + rnd(i, k + 1) * 0.6) * w) / count, height, up: height * (4 + rnd(i, k + 2) * 3), down: height * (1.2 + rnd(i, k + 3) * 0.5) };
+  });
+}
+
+/** A saguaro, dark against the low sun, with a rim of light down its sunward side. */
+function cactus(ctx: CanvasRenderingContext2D, x: number, y: number, hgt: number, body: RGB, rim: RGB, rnd: Rnd, i: number): void {
+  const wide = hgt * 0.13;
+  const trunk = new Path2D();
+  trunk.moveTo(x, y);
+  trunk.lineTo(x, y - hgt + wide / 2);
+  const arms = 1 + Math.floor(rnd(i, 1) * 2.2);
+  const edge = new Path2D();
+  edge.moveTo(x - wide * 0.28, y);
+  edge.lineTo(x - wide * 0.28, y - hgt + wide * 0.6);
+  for (let a = 0; a < arms; a++) {
+    const side = a === 0 ? (rnd(i, 2) < 0.5 ? -1 : 1) : a === 1 ? 1 : -1;
+    const at = y - hgt * (0.3 + rnd(i * 3 + a, 3) * 0.3);
+    const out = hgt * (0.15 + rnd(i * 3 + a, 4) * 0.06) * side;
+    const upTo = at - hgt * (0.18 + rnd(i * 3 + a, 5) * 0.16);
+    trunk.moveTo(x, at);
+    trunk.lineTo(x + out, at);
+    trunk.lineTo(x + out, upTo);
+    edge.moveTo(x + out - wide * 0.22, at - wide * 0.2);
+    edge.lineTo(x + out - wide * 0.22, upTo);
+  }
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = css(body);
+  ctx.lineWidth = wide;
+  ctx.stroke(trunk);
+  ctx.strokeStyle = css(rim, 0.6);
+  ctx.lineWidth = Math.max(1, wide * 0.22);
+  ctx.stroke(edge);
+}
+
+function paintDunes(s: Scene): void {
+  const { w, h, rnd, tones, haze, seed, th } = s;
+  // The sun low in the west, already touching the far dunes.
+  const sun = mix(haze, WHITE, 0.6);
+  const sx = w * (0.18 + rnd(0, 700) * 0.12);
+  const sy = h * 0.6;
+  const sr = h * 0.07;
+  wrapped(w, sx, (x) => {
+    const g = s.far.createRadialGradient(x, sy, sr, x, sy, sr * 3.2);
+    g.addColorStop(0, css(sun, 0.35));
+    g.addColorStop(1, css(sun, 0));
+    s.far.fillStyle = g;
+    s.far.fillRect(x - sr * 3.2, sy - sr * 3.2, sr * 6.4, sr * 6.4);
+    s.far.fillStyle = css(sun);
+    s.far.beginPath();
+    s.far.arc(x, sy, sr, 0, TAU);
+    s.far.fill();
+  });
+  duneRow(s.far, w, h * 0.66, dunesAlong(w, 5, h * 0.03, h * 0.08, rnd, 710), tones[0], 0.35, seed);
+  mist(s.far, w, h * 0.6, h * 0.76, haze, 0.5);
+
+  const mt = tones[1];
+  const step: LayerTone = { body: mix(tones[0].body, mt.body, 0.5), lit: mix(tones[0].lit, mt.lit, 0.5), shade: mix(tones[0].shade, mt.shade, 0.5) };
+  duneRow(s.mid, w, h * 0.74, dunesAlong(w, 4, h * 0.04, h * 0.1, rnd, 720), step, 0.4, seed + 1);
+  const ml = duneRow(s.mid, w, h * 0.82, dunesAlong(w, 3, h * 0.05, h * 0.11, rnd, 730), mt, 0.45, seed + 2);
+  const dark = mix(mt.shade, rgbOf(th.outline), 0.3);
+  for (let i = 0; i < 4; i++) {
+    const px = rnd(i, 740) * w;
+    wrapped(w, px, (x) => cactus(s.mid, x, yAt(ml, w, x) + h * 0.03, h * (0.06 + rnd(i, 741) * 0.04), dark, mt.lit, rnd, 750 + i));
+  }
+  mist(s.mid, w, h * 0.78, h * 0.95, haze, 0.3);
+
+  const nt = tones[2];
+  const nl = duneRow(s.near, w, h * 0.93, dunesAlong(w, 2, h * 0.05, h * 0.09, rnd, 760), nt, 0.5, seed + 3);
+  // Wind ripples across the sunward faces.
+  s.near.save();
+  s.near.globalCompositeOperation = 'source-atop';
+  s.near.lineWidth = Math.max(1, h * 0.002);
+  for (let r = 0; r < 40; r++) {
+    const x = rnd(r, 770) * w;
+    const y = yAt(nl, w, x) + h * (0.01 + rnd(r, 771) * 0.07);
+    const len = h * (0.04 + rnd(r, 772) * 0.06);
+    s.near.strokeStyle = css(nt.shade, 0.35);
+    s.near.beginPath();
+    s.near.moveTo(x, y);
+    s.near.quadraticCurveTo(x + len / 2, y - h * 0.006, x + len, y + h * 0.002);
+    s.near.stroke();
+  }
+  s.near.restore();
+  const nearDark = mix(nt.shade, rgbOf(th.outline), 0.45);
+  for (let i = 0; i < 2; i++) {
+    const px = rnd(i, 780) * w;
+    wrapped(w, px, (x) => cactus(s.near, x, yAt(nl, w, x) + h * 0.02, h * (0.13 + rnd(i, 781) * 0.06), nearDark, nt.lit, rnd, 790 + i));
+  }
+}
+
+// Autumn woods
+
+/** A tree that has lost its leaves: a trunk forking into thinner and thinner branches. */
+function bareTree(ctx: CanvasRenderingContext2D, x: number, y: number, hgt: number, col: RGB, rnd: Rnd, i: number): void {
+  ctx.strokeStyle = css(col);
+  ctx.lineCap = 'round';
+  let n = 0;
+  const branch = (bx: number, by: number, ang: number, len: number, width: number, depth: number) => {
+    const ex = bx + Math.cos(ang) * len;
+    const ey = by + Math.sin(ang) * len;
+    ctx.lineWidth = Math.max(0.8, width);
+    ctx.beginPath();
+    ctx.moveTo(bx, by);
+    ctx.lineTo(ex, ey);
+    ctx.stroke();
+    if (depth === 0) return;
+    const forks = 2 + (rnd(i * 50 + n++, 800) < 0.3 ? 1 : 0);
+    for (let f = 0; f < forks; f++) {
+      const spread = (f / (forks - 1) - 0.5) * (0.7 + rnd(i * 50 + n++, 801) * 0.5);
+      branch(ex, ey, ang + spread, len * (0.62 + rnd(i * 50 + n++, 802) * 0.18), width * 0.62, depth - 1);
+    }
+  };
+  branch(x, y, -Math.PI / 2 + (rnd(i, 803) - 0.5) * 0.2, hgt * 0.36, hgt * 0.05, 5);
+}
+
+/** The woods' own colours turned leaf by leaf: orange, gold, red and brown, set back to layer `i`. */
+function autumnTones(th: Theme, base: LayerTone, i: number): LayerTone[] {
+  return [th.crust, th.crustLight, th.flecks[1], th.crustDark].map((hex) => greened(base, mix(rgbOf(hex), rgbOf(th.haze), HAZE[i]), 0.7));
+}
+
+/** Woodland along a ridge in patches of colour, each stretch of trees turned its own way. */
+function canopy(ctx: CanvasRenderingContext2D, w: number, l: Line, down: number, r: number, leaves: readonly LayerTone[], rnd: Rnd, k: number): void {
+  for (let x = 0, j = 0; x < w; j++) {
+    const span = w * (0.04 + rnd(j, k) * 0.08);
+    bushes(ctx, w, (px) => yAt(l, w, px) + down, x, x + span, r, leaves[Math.floor(rnd(j, k + 1) * leaves.length)], rnd, k * 10 + j * 7);
+    x += span;
+  }
+}
+
+function paintWoods(s: Scene): void {
+  const { w, h, rnd, tones, haze, seed, th } = s;
+  const fl = sampleLine(w, (x) => h * 0.62 - h * 0.09 * fbm(x, w, 3, 4, seed));
+  land(s.far, w, fl, h, tones[0], 0.3);
+  const farLeaves = autumnTones(th, tones[0], 0);
+  for (let row = 0; row < 2; row++) canopy(s.far, w, fl, h * (0.004 + row * 0.02), h * 0.011, farLeaves, rnd, 905 + row * 3);
+  mist(s.far, w, h * 0.58, h * 0.76, haze, 0.6);
+
+  const ml = sampleLine(w, (x) => h * 0.77 - h * 0.09 * fbm(x, w, 4, 4, seed + 7));
+  const mt = tones[1];
+  land(s.mid, w, ml, h, mt, 0.4, 0.3);
+  const midLeaves = autumnTones(th, mt, 1);
+  const midBare = mix(mt.shade, rgbOf(th.outline), 0.2);
+  // Wooded all the way down the slope, the higher rows a step back into the haze.
+  for (let row = 0; row < 3; row++) {
+    const back = 0.3 - row * 0.12;
+    const leaves = midLeaves.map((t) => ({ body: mix(t.body, tones[0].body, back), lit: mix(t.lit, tones[0].lit, back), shade: mix(t.shade, tones[0].shade, back) }));
+    canopy(s.mid, w, ml, h * (row * 0.035 - 0.004), h * 0.022, leaves, rnd, 915 + row * 3);
+  }
+  for (let c = 0; c < 12; c++) {
+    const cx = ((c + rnd(c, 920)) * w) / 12;
+    if (rnd(c, 921) < 0.2) {
+      wrapped(w, cx, (x) => bareTree(s.mid, x, yAt(ml, w, x) + h * 0.01, h * (0.12 + rnd(c, 922) * 0.05), midBare, rnd, 930 + c));
+      continue;
+    }
+    copse(s.mid, w, ml, cx, h * (0.06 + rnd(c, 923) * 0.1), 6 + Math.floor(rnd(c, 924) * 8), h * (0.02 + rnd(c, 925) * 0.012), midLeaves[Math.floor(rnd(c, 926) * 4)], rnd, 940 + c, 0.15);
+  }
+  mist(s.mid, w, h * 0.74, h * 0.92, haze, 0.35);
+
+  const nl = sampleLine(w, (x) => h * 0.88 - h * 0.05 * fbm(x, w, 3, 3, seed + 13));
+  const nt = tones[2];
+  land(s.near, w, nl, h, nt, 0.45, 0.3);
+  const nearLeaves = autumnTones(th, nt, 2);
+  // Fallen leaves along the bank.
+  s.near.save();
+  s.near.globalCompositeOperation = 'source-atop';
+  for (let f = 0; f < 260; f++) {
+    const x = rnd(f, 950) * w;
+    const y = yAt(nl, w, x) + rnd(f, 951) ** 2 * h * 0.08;
+    s.near.fillStyle = css(nearLeaves[f % 4].body, 0.8);
+    s.near.beginPath();
+    s.near.ellipse(x, y, h * 0.004, h * 0.0022, rnd(f, 952) * 3, 0, TAU);
+    s.near.fill();
+  }
+  s.near.restore();
+  const nearBare = mix(nt.shade, rgbOf(th.outline), 0.3);
+  for (let c = 0; c < 7; c++) {
+    const cx = ((c + rnd(c, 960)) * w) / 7;
+    if (c === 3) {
+      wrapped(w, cx, (x) => bareTree(s.near, x, yAt(nl, w, x) + h * 0.015, h * 0.22, nearBare, rnd, 970));
+      continue;
+    }
+    copse(s.near, w, nl, cx, h * (0.05 + rnd(c, 961) * 0.08), 2 + Math.floor(rnd(c, 962) * 4), h * (0.04 + rnd(c, 963) * 0.02), nearLeaves[c % 4], rnd, 980 + c, 0);
+  }
+  mist(s.near, w, h * 0.86, h, haze, 0.25);
+}
+
+// Scrapyard
+
+/** A stack of crushed cars, each bale its own faded paint with a crushed band of window across it. */
+function bales(ctx: CanvasRenderingContext2D, x: number, y: number, bw: number, count: number, tone: LayerTone, paints: readonly RGB[], rnd: Rnd, k: number): void {
+  const bh = bw * 0.34;
+  let by = y;
+  for (let b = 0; b < count; b++) {
+    const bx = x + (rnd(b, k) - 0.5) * bw * 0.2;
+    const lean = (rnd(b, k + 1) - 0.5) * bh * 0.3;
+    const paint = mix(tone.body, paints[Math.floor(rnd(b, k + 2) * paints.length)], 0.45);
+    ctx.fillStyle = css(paint);
+    poly(ctx, [bx, by, bx + bw, by + lean, bx + bw, by + lean - bh, bx, by - bh]);
+    ctx.fillStyle = css(tone.shade, 0.65);
+    poly(ctx, [bx, by - bh * 0.42, bx + bw, by + lean - bh * 0.42, bx + bw, by + lean - bh * 0.62, bx, by - bh * 0.62]);
+    ctx.fillStyle = css(tone.lit, 0.6);
+    poly(ctx, [bx, by - bh * 0.86, bx + bw, by + lean - bh * 0.86, bx + bw, by + lean - bh, bx, by - bh]);
+    ctx.fillStyle = css(tone.shade, 0.7);
+    ctx.fillRect(bx + bw * 0.88, Math.min(by, by + lean) - bh, bw * 0.12, bh + Math.abs(lean));
+    by -= bh * 0.98;
+  }
+}
+
+/** A crane on a lattice tower, its jib raised, an electromagnet hanging from the tip on its cable. */
+function magnetCrane(ctx: CanvasRenderingContext2D, x: number, y: number, tall: number, tone: LayerTone, rnd: Rnd, k: number): void {
+  const tw = tall * 0.06;
+  const jib = tall * (0.7 + rnd(0, k) * 0.2);
+  const ang = -0.35 - rnd(1, k) * 0.25;
+  const top = y - tall;
+  ctx.strokeStyle = css(tone.body);
+  ctx.lineWidth = Math.max(1, tall * 0.012);
+  ctx.beginPath();
+  ctx.moveTo(x - tw, y);
+  ctx.lineTo(x - tw * 0.7, top);
+  ctx.moveTo(x + tw, y);
+  ctx.lineTo(x + tw * 0.7, top);
+  for (let ly = y, up = true; ly > top; ly -= tw * 1.6, up = !up) {
+    ctx.moveTo(x - tw * 0.85, ly);
+    ctx.lineTo(x + tw * 0.85, ly - tw * 1.6);
+  }
+  const tipX = x + Math.cos(ang) * jib;
+  const tipY = top + Math.sin(ang) * jib;
+  ctx.moveTo(x, top);
+  ctx.lineTo(tipX, tipY);
+  ctx.moveTo(x, top + tw);
+  ctx.lineTo(tipX, tipY);
+  for (let t = 0.1; t < 1; t += 0.1) {
+    ctx.moveTo(x + (tipX - x) * t, top + (tipY - top) * t);
+    ctx.lineTo(x + (tipX - x) * (t + 0.05), top + tw * (1 - t - 0.05) + (tipY - top) * (t + 0.05));
+  }
+  const drop = tall * (0.35 + rnd(2, k) * 0.25);
+  ctx.moveTo(tipX, tipY);
+  ctx.lineTo(tipX, tipY + drop);
+  ctx.stroke();
+  ctx.fillStyle = css(tone.body);
+  ctx.fillRect(x - tw * 1.6, top - tw * 0.8, tw * 2.6, tw * 1.6);
+  ctx.fillStyle = css(tone.lit, 0.6);
+  ctx.fillRect(x - tw * 1.6, top - tw * 0.8, tw * 2.6, tw * 0.35);
+  const mr = tall * 0.075;
+  ctx.fillStyle = css(tone.body);
+  ctx.beginPath();
+  ctx.ellipse(tipX, tipY + drop + mr * 0.25, mr, mr * 0.32, 0, 0, TAU);
+  ctx.fill();
+  ctx.fillRect(tipX - mr, tipY + drop + mr * 0.25, mr * 2, mr * 0.35);
+  ctx.fillStyle = css(tone.lit, 0.6);
+  ctx.beginPath();
+  ctx.ellipse(tipX, tipY + drop + mr * 0.25, mr, mr * 0.32, 0, 0, TAU);
+  ctx.fill();
+}
+
+/** A wrecked car on its side or roof or wheels, at an angle: body, cab, dark windows, wheels if it kept them. */
+function wreck(ctx: CanvasRenderingContext2D, x: number, y: number, len: number, angle: number, tone: LayerTone, paint: RGB, wheels: boolean): void {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(angle);
+  const hgt = len * 0.26;
+  ctx.fillStyle = css(paint);
+  poly(ctx, [-len / 2, 0, -len / 2, -hgt, len * 0.3, -hgt, len / 2, -hgt * 0.6, len / 2, 0]);
+  poly(ctx, [-len * 0.3, -hgt, -len * 0.2, -hgt * 1.75, len * 0.12, -hgt * 1.75, len * 0.26, -hgt]);
+  ctx.fillStyle = css(tone.shade, 0.85);
+  poly(ctx, [-len * 0.24, -hgt * 1.05, -len * 0.17, -hgt * 1.6, len * 0.1, -hgt * 1.6, len * 0.2, -hgt * 1.05]);
+  ctx.fillStyle = css(tone.lit, 0.55);
+  ctx.fillRect(-len / 2, -hgt, len * 0.8, hgt * 0.14);
+  ctx.fillStyle = css(tone.shade, 0.5);
+  ctx.fillRect(-len / 2, -hgt * 0.3, len, hgt * 0.3);
+  if (wheels) {
+    ctx.fillStyle = css(mix(tone.shade, [0, 0, 0], 0.4));
+    for (const wx of [-len * 0.3, len * 0.3]) {
+      ctx.beginPath();
+      ctx.arc(wx, 0, hgt * 0.42, 0, TAU);
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
+/**
+ * Heaps of scrap: lumpy mounds run into each other, wrecks half sunk in
+ * them, and girders and pipe sticking out of the skyline at all angles.
+ */
+function heaps(ctx: CanvasRenderingContext2D, w: number, base: number, high: number, tone: LayerTone, paints: readonly RGB[], rnd: Rnd, k: number, seed: number): Line {
+  const h = ctx.canvas.height;
+  const mounds = Array.from({ length: 14 }, (_, i) => ({ x: ((i + rnd(i, k) * 0.8) * w) / 14, r: high * (0.8 + rnd(i, k + 1) * 1.6), lift: 0, flat: 0.35 + rnd(i, k + 2) * 0.35 }));
+  const domes = domeLine(w, base, mounds);
+  const l = sampleLine(w, (x) => yAt(domes, w, x) - high * 0.12 * fbm(x, w, 60, 3, seed, true));
+  land(ctx, w, l, h, tone, 0.35, 0.3);
+  // Painted apart and laid in behind the heap, so each is half buried in it and the heap's light stays its own.
+  const [junk, jc] = makeCanvas(w, h);
+  jc.strokeStyle = css(tone.body);
+  jc.lineCap = 'butt';
+  for (let j = 0; j < 26; j++) {
+    const x = rnd(j, k + 5) * w;
+    const len = high * (0.25 + rnd(j, k + 6) * 0.5);
+    const a = -Math.PI / 2 + (rnd(j, k + 7) - 0.5) * 2.2;
+    wrapped(w, x, (px) => {
+      const py = yAt(l, w, px) + high * 0.05;
+      jc.lineWidth = Math.max(1, high * (rnd(j, k + 8) < 0.4 ? 0.06 : 0.025));
+      jc.beginPath();
+      jc.moveTo(px, py);
+      jc.lineTo(px + Math.cos(a) * len, py + Math.sin(a) * len);
+      jc.stroke();
+    });
+  }
+  for (let j = 0; j < 7; j++) {
+    const x = ((j + rnd(j, k + 10)) * w) / 7;
+    const len = high * (0.9 + rnd(j, k + 11) * 0.5);
+    const paint = mix(tone.body, paints[j % paints.length], 0.4);
+    wrapped(w, x, (px) => wreck(jc, px, yAt(l, w, px) + len * 0.1, len, (rnd(j, k + 12) - 0.5) * 1.2 + (rnd(j, k + 13) < 0.2 ? Math.PI : 0), tone, paint, rnd(j, k + 14) < 0.6));
+  }
+  ctx.save();
+  ctx.globalCompositeOperation = 'destination-over';
+  ctx.drawImage(junk, 0, 0);
+  ctx.restore();
+  return l;
+}
+
+/** A pile of tyres: rings stacked a little askew, a highlight on each top rim. */
+function tyres(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, count: number, tone: LayerTone, rnd: Rnd, k: number): void {
+  const rubber = mix(tone.shade, [0, 0, 0], 0.35);
+  for (let t = 0; t < count; t++) {
+    const tx = x + (rnd(t, k) - 0.5) * r * 0.5;
+    const ty = y - t * r * 0.55;
+    ctx.fillStyle = css(rubber);
+    ctx.beginPath();
+    ctx.ellipse(tx, ty, r, r * 0.42, 0, 0, TAU);
+    ctx.fill();
+    ctx.fillRect(tx - r, ty - r * 0.12, r * 2, r * 0.12);
+    ctx.strokeStyle = css(tone.lit, 0.35);
+    ctx.lineWidth = Math.max(1, r * 0.08);
+    ctx.beginPath();
+    ctx.ellipse(tx, ty - r * 0.12, r * 0.95, r * 0.38, 0, Math.PI * 1.05, Math.PI * 1.7);
+    ctx.stroke();
+    ctx.fillStyle = css(mix(rubber, [0, 0, 0], 0.4));
+    ctx.beginPath();
+    ctx.ellipse(tx, ty - r * 0.12, r * 0.45, r * 0.16, 0, 0, TAU);
+    ctx.fill();
+  }
+}
+
+function paintScrap(s: Scene): void {
+  const { w, h, rnd, tones, haze, seed, th } = s;
+  const paints = [rgbOf(th.accent), rgbOf(th.soil[2]), rgbOf(th.hills[0]), rgbOf(th.crustLight)];
+  wrapped(w, rnd(0, 1010) * w, (x) => magnetCrane(s.far, x, h * 0.67, h * 0.3, tones[0], rnd, 1020));
+  heaps(s.far, w, h * 0.69, h * 0.07, tones[0], paints, rnd, 1000, seed);
+  mist(s.far, w, h * 0.58, h * 0.76, haze, 0.55);
+
+  const mt = tones[1];
+  const midPaints = paints.map((p) => mix(p, haze, HAZE[1]));
+  for (let i = 0; i < 6; i++) {
+    const px = ((i + rnd(i, 1030)) * w) / 6;
+    wrapped(w, px, (x) => bales(s.mid, x, h * 0.8, h * (0.09 + rnd(i, 1031) * 0.03), 3 + Math.floor(rnd(i, 1032) * 4), mt, midPaints, rnd, 1040 + i * 7));
+  }
+  heaps(s.mid, w, h * 0.83, h * 0.08, mt, midPaints, rnd, 1100, seed + 3);
+  mist(s.mid, w, h * 0.76, h * 0.94, haze, 0.35);
+
+  const nt = tones[2];
+  wrapped(w, rnd(1, 1110) * w, (x) => magnetCrane(s.near, x, h * 0.93, h * 0.42, nt, rnd, 1120));
+  const nl = heaps(s.near, w, h * 0.95, h * 0.1, nt, paints.map((p) => mix(p, haze, HAZE[2])), rnd, 1130, seed + 5);
+  for (let i = 0; i < 4; i++) {
+    const px = rnd(i, 1140) * w;
+    wrapped(w, px, (x) => tyres(s.near, x, yAt(nl, w, x) + h * 0.02, h * (0.018 + rnd(i, 1141) * 0.01), 2 + Math.floor(rnd(i, 1142) * 4), nt, rnd, 1150 + i * 5));
+  }
+}
+
+// Sea floor
+
+/**
+ * Under water the sky is the surface far overhead: a band of broken light
+ * along the top and shafts of it slanting down through the murk, the way the
+ * sun stands, fading before they reach the bottom.
+ */
+function paintSeaLight({ sky, th, w, horizon, unit, rnd }: SkyFrame): void {
+  const light = mix(rgbOf(th.skyTop), WHITE, 0.55);
+  for (let i = 0; i < 7; i++) {
+    const x = ((i + rnd(i, 1300)) * w) / 7;
+    const top = unit * (0.03 + rnd(i, 1301) * 0.05);
+    const spread = unit * (0.08 + rnd(i, 1302) * 0.12);
+    const reach = horizon * (0.9 + rnd(i, 1303) * 0.4);
+    const g = sky.createLinearGradient(0, 0, 0, reach);
+    g.addColorStop(0, css(light, 0.2 + rnd(i, 1304) * 0.12));
+    g.addColorStop(1, css(light, 0));
+    sky.fillStyle = g;
+    wrapped(w, x, (px) => {
+      const lean = reach * 0.35;
+      poly(sky, [px - top, 0, px + top, 0, px + top + lean + spread, reach, px - top + lean - spread * 0.3, reach]);
+    });
+  }
+  // The surface: light broken into a mesh by the waves, brightest at the top.
+  sky.strokeStyle = css(light, 0.35);
+  sky.lineWidth = Math.max(1, unit * 0.004);
+  for (let row = 0; row < 4; row++) {
+    const y = unit * (0.012 + row * 0.022);
+    sky.globalAlpha = 1 - row * 0.22;
+    sky.beginPath();
+    for (let x = 0, j = 0; x < w; j++) {
+      const len = unit * (0.03 + rnd(row * 100 + j, 1305) * 0.05);
+      sky.moveTo(x, y + rnd(row * 100 + j, 1306) * unit * 0.01);
+      sky.quadraticCurveTo(x + len / 2, y - unit * 0.008, x + len, y + rnd(row * 100 + j, 1307) * unit * 0.01);
+      x += len + unit * 0.012;
+    }
+    sky.stroke();
+  }
+  sky.globalAlpha = 1;
+}
+
+/** Kelp: a stalk swaying up from its holdfast, blades off it on alternate sides, lit on their upper side. */
+function kelp(ctx: CanvasRenderingContext2D, x: number, y: number, hgt: number, tone: LayerTone, rnd: Rnd, i: number): void {
+  const sway = (rnd(i, 1) - 0.5) * hgt * 0.3;
+  const pts: number[] = [];
+  const n = 10;
+  for (let k = 0; k <= n; k++) {
+    const t = k / n;
+    pts.push(x + Math.sin(t * 3 + rnd(i, 2) * 6) * hgt * 0.05 + sway * t * t, y - hgt * t);
+  }
+  ctx.strokeStyle = css(tone.shade);
+  ctx.lineWidth = Math.max(1, hgt * 0.018);
+  ctx.beginPath();
+  ctx.moveTo(pts[0], pts[1]);
+  for (let k = 2; k < pts.length; k += 2) ctx.lineTo(pts[k], pts[k + 1]);
+  ctx.stroke();
+  const body = new Path2D();
+  const lit = new Path2D();
+  for (let k = 1; k < n; k++) {
+    const side = k & 1 ? 1 : -1;
+    const bx = pts[k * 2];
+    const by = pts[k * 2 + 1];
+    const len = hgt * (0.1 + rnd(i * 20 + k, 3) * 0.08) * (1 - k / n * 0.4);
+    const a = -Math.PI / 2 + side * (0.7 + rnd(i * 20 + k, 4) * 0.4);
+    const cx = bx + Math.cos(a) * len * 0.5;
+    const cy = by + Math.sin(a) * len * 0.5;
+    body.moveTo(cx + len * 0.5, cy);
+    body.ellipse(cx, cy, len * 0.5, len * 0.14, a, 0, TAU);
+    lit.moveTo(cx + len * 0.3, cy);
+    lit.ellipse(cx - Math.sin(a) * len * 0.04, cy - len * 0.04, len * 0.3, len * 0.05, a, 0, TAU);
+  }
+  ctx.fillStyle = css(tone.body);
+  ctx.fill(body);
+  ctx.fillStyle = css(tone.lit, 0.5);
+  ctx.fill(lit);
+}
+
+/** A wreck on the bottom: a wooden hull heeled over and settled into the sand, its mast snapped, ports dark. */
+function hull(ctx: CanvasRenderingContext2D, x: number, y: number, s: number, tone: LayerTone, rnd: Rnd, k: number): void {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(-0.12 - rnd(0, k) * 0.1);
+  const len = s;
+  const deep = s * 0.3;
+  const shape = new Path2D();
+  shape.moveTo(-len * 0.5, -deep);
+  shape.lineTo(len * 0.42, -deep * 1.15);
+  shape.quadraticCurveTo(len * 0.55, -deep * 0.5, len * 0.36, deep * 0.2);
+  shape.lineTo(-len * 0.4, deep * 0.2);
+  shape.quadraticCurveTo(-len * 0.52, -deep * 0.3, -len * 0.5, -deep);
+  shape.closePath();
+  ctx.fillStyle = css(tone.body);
+  ctx.fill(shape);
+  ctx.save();
+  ctx.clip(shape);
+  ctx.strokeStyle = css(tone.shade, 0.5);
+  ctx.lineWidth = Math.max(1, deep * 0.04);
+  for (let p = 1; p < 6; p++) {
+    ctx.beginPath();
+    ctx.moveTo(-len * 0.55, -deep + (p * deep * 1.2) / 6);
+    ctx.lineTo(len * 0.55, -deep * 1.15 + (p * deep * 1.3) / 6);
+    ctx.stroke();
+  }
+  ctx.fillStyle = css(tone.lit, 0.45);
+  ctx.fillRect(-len * 0.55, -deep * 1.2, len * 1.1, deep * 0.12);
+  ctx.fillStyle = css(mix(tone.shade, [0, 0, 0], 0.4));
+  for (let p = 0; p < 6; p++) {
+    ctx.beginPath();
+    ctx.arc(-len * 0.32 + p * len * 0.13, -deep * 0.62 - p * deep * 0.02, deep * 0.08, 0, TAU);
+    ctx.fill();
+  }
+  // A hole stove in amidships.
+  ctx.beginPath();
+  ctx.ellipse(len * 0.08, -deep * 0.1, len * 0.07, deep * 0.22, 0.3, 0, TAU);
+  ctx.fill();
+  ctx.restore();
+  ctx.fillStyle = css(tone.body);
+  ctx.fillRect(-len * 0.12, -deep * 1.1 - s * 0.45, s * 0.025, s * 0.45);
+  poly(ctx, [-len * 0.12, -deep * 1.1 - s * 0.45, -len * 0.12 + s * 0.025, -deep * 1.1 - s * 0.45, -len * 0.05, -deep * 1.1 - s * 0.5]);
+  ctx.fillRect(-len * 0.2, -deep * 1.1 - s * 0.32, s * 0.2, s * 0.018);
+  ctx.restore();
+}
+
+/** A fan coral: a short trunk forking into a flat spray, in the coral colour. */
+function fanCoral(ctx: CanvasRenderingContext2D, x: number, y: number, hgt: number, col: RGB, rnd: Rnd, i: number): void {
+  ctx.strokeStyle = css(col);
+  ctx.lineCap = 'round';
+  let n = 0;
+  const branch = (bx: number, by: number, ang: number, len: number, width: number, depth: number) => {
+    const ex = bx + Math.cos(ang) * len;
+    const ey = by + Math.sin(ang) * len;
+    ctx.lineWidth = Math.max(0.8, width);
+    ctx.beginPath();
+    ctx.moveTo(bx, by);
+    ctx.lineTo(ex, ey);
+    ctx.stroke();
+    if (depth === 0) return;
+    for (const f of [-1, 1]) branch(ex, ey, ang + f * (0.35 + rnd(i * 40 + n++, 5) * 0.3), len * 0.72, width * 0.7, depth - 1);
+  };
+  branch(x, y, -Math.PI / 2, hgt * 0.3, hgt * 0.06, 4);
+}
+
+function paintSeabed(s: Scene): void {
+  const { w, h, rnd, tones, haze, seed, th } = s;
+  const peaks = peaksAlong(w, 6, h * 0.04, h * 0.14, rnd, 1310);
+  const fl = rangeLine(w, h * 0.7, peaks, h * 0.02, seed);
+  land(s.far, w, fl, h, tones[0], 0.4, 0.3);
+  flanks(s.far, w, fl, peaks, h, tones[0], 0.3, rnd, 1311);
+  mist(s.far, w, h * 0.55, h * 0.78, haze, 0.6);
+
+  const mt = tones[1];
+  const weed = greened(mt, mix(rgbOf(th.hang ?? th.crust), haze, HAZE[1]), 0.5);
+  const hx = rnd(0, 1320) * w;
+  wrapped(w, hx, (x) => hull(s.mid, x, h * 0.83, h * 0.6, setBack(th, mix(rgbOf(th.accent), rgbOf(th.outline), 0.35), 1), rnd, 1321));
+  const ml = sampleLine(w, (x) => h * 0.8 - h * 0.04 * fbm(x, w, 5, 3, seed + 3));
+  for (let i = 0; i < 22; i++) {
+    const px = rnd(i, 1330) * w;
+    wrapped(w, px, (x) => kelp(s.mid, x, yAt(ml, w, x) + h * 0.02, h * (0.12 + rnd(i, 1331) * 0.18), weed, rnd, 1340 + i));
+  }
+  land(s.mid, w, ml, h, mt, 0.45, 0.35);
+  mist(s.mid, w, h * 0.74, h * 0.95, haze, 0.35);
+
+  const nt = tones[2];
+  const nl = sampleLine(w, (x) => h * 0.9 - h * 0.05 * fbm(x, w, 4, 3, seed + 5));
+  const nearWeed = greened(nt, mix(rgbOf(th.hang ?? th.crust), haze, HAZE[2]), 0.5);
+  for (let i = 0; i < 10; i++) {
+    const px = rnd(i, 1350) * w;
+    wrapped(w, px, (x) => kelp(s.near, x, yAt(nl, w, x) + h * 0.03, h * (0.2 + rnd(i, 1351) * 0.2), nearWeed, rnd, 1360 + i));
+  }
+  land(s.near, w, nl, h, nt, 0.45, 0.35);
+  const coral = mix(rgbOf(th.details[1].colors[0]), haze, HAZE[2] * 0.6);
+  for (let i = 0; i < 9; i++) {
+    const px = rnd(i, 1370) * w;
+    const r = h * (0.012 + rnd(i, 1371) * 0.025);
+    wrapped(w, px, (x) => {
+      const gy = yAt(nl, w, x) + h * 0.01;
+      if (rnd(i, 1372) < 0.5) boulder(s.near, x, gy + r * 0.4, r, nt, rnd, 1380 + i);
+      fanCoral(s.near, x + r * 1.4, gy + h * 0.004, h * (0.09 + rnd(i, 1373) * 0.08), coral, rnd, 1390 + i);
+    });
+  }
+  // A few bubbles on their way up.
+  s.near.strokeStyle = css(mix(haze, WHITE, 0.6), 0.5);
+  s.near.lineWidth = Math.max(1, h * 0.0018);
+  for (let i = 0; i < 24; i++) {
+    const bx = rnd(i, 1400) * w;
+    const by = h * (0.45 + rnd(i, 1401) * 0.4);
+    s.near.beginPath();
+    s.near.arc(bx, by, h * (0.003 + rnd(i, 1402) * 0.006), 0, TAU);
+    s.near.stroke();
+  }
+}
+
+// Graveyard
+
+/** A big moon low over the hill, not long risen: pale, its seas faint, a soft ring of light about it. */
+function paintMoonrise({ sky, th, w, horizon, unit, rnd }: SkyFrame): void {
+  const pale = mix(rgbOf(th.haze), WHITE, 0.72);
+  const mx = w * (0.6 + rnd(0, 1410) * 0.2);
+  const my = horizon * 0.5;
+  const mr = unit * 0.12;
+  const g = sky.createRadialGradient(mx, my, mr, mx, my, mr * 2.6);
+  g.addColorStop(0, css(pale, 0.3));
+  g.addColorStop(1, css(pale, 0));
+  sky.fillStyle = g;
+  sky.fillRect(mx - mr * 2.6, my - mr * 2.6, mr * 5.2, mr * 5.2);
+  sky.fillStyle = css(pale);
+  sky.beginPath();
+  sky.arc(mx, my, mr, 0, TAU);
+  sky.fill();
+  sky.fillStyle = css(mix(pale, rgbOf(th.hills[0]), 0.35), 0.22);
+  for (let i = 0; i < 6; i++) {
+    sky.beginPath();
+    sky.ellipse(mx + (rnd(i, 1411) - 0.5) * mr * 1.2, my + (rnd(i, 1412) - 0.5) * mr * 1.2, mr * (0.08 + rnd(i, 1413) * 0.14), mr * (0.07 + rnd(i, 1414) * 0.1), rnd(i, 1415) * 3, 0, TAU);
+    sky.fill();
+  }
+}
+
+/** A headstone: a slab with a rounded or pointed top, a cross, or an obelisk, leaning a little, lit down its left. */
+function headstone(ctx: CanvasRenderingContext2D, x: number, y: number, s: number, tone: LayerTone, rnd: Rnd, i: number): void {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate((rnd(i, 1) - 0.5) * 0.25);
+  const kind = Math.floor(rnd(i, 2) * 4);
+  const body = new Path2D();
+  const hw = s * 0.3;
+  if (kind === 0) {
+    body.moveTo(-hw, 0);
+    body.lineTo(-hw, -s * 0.7);
+    body.arc(0, -s * 0.7, hw, Math.PI, 0);
+    body.lineTo(hw, 0);
+  } else if (kind === 1) {
+    const t = s * 0.1;
+    body.rect(-t, -s * 1.1, t * 2, s * 1.1);
+    body.rect(-s * 0.32, -s * 0.85, s * 0.64, t * 2);
+  } else if (kind === 2) {
+    body.moveTo(-hw * 0.6, 0);
+    body.lineTo(-hw * 0.4, -s * 1.2);
+    body.lineTo(0, -s * 1.4);
+    body.lineTo(hw * 0.4, -s * 1.2);
+    body.lineTo(hw * 0.6, 0);
+  } else {
+    body.moveTo(-hw, 0);
+    body.lineTo(-hw, -s * 0.75);
+    body.lineTo(0, -s * 0.95);
+    body.lineTo(hw, -s * 0.75);
+    body.lineTo(hw, 0);
+  }
+  body.closePath();
+  ctx.fillStyle = css(tone.body);
+  ctx.fill(body);
+  ctx.save();
+  ctx.clip(body);
+  ctx.fillStyle = css(tone.lit, 0.6);
+  ctx.fillRect(-s, -s * 2, s * 0.75, s * 2);
+  ctx.fillStyle = css(tone.shade, 0.7);
+  ctx.fillRect(s * 0.15, -s * 2, s, s * 2);
+  ctx.restore();
+  ctx.restore();
+}
+
+/** An iron railing: uprights with spear tips between two rails, along x0..x1 on the ground line. */
+function railing(ctx: CanvasRenderingContext2D, w: number, l: Line, x0: number, x1: number, hgt: number, down: number, col: RGB): void {
+  const gap = hgt * 0.22;
+  ctx.strokeStyle = css(col);
+  ctx.fillStyle = css(col);
+  ctx.lineWidth = Math.max(1, hgt * 0.05);
+  ctx.beginPath();
+  for (let x = x0; x < x1; x += gap) {
+    const y = yAt(l, w, x) + down;
+    ctx.moveTo(x, y);
+    ctx.lineTo(x, y - hgt);
+  }
+  for (const f of [0.25, 0.8]) {
+    ctx.moveTo(x0, yAt(l, w, x0) + down - hgt * f);
+    for (let x = x0; x < x1; x += gap) ctx.lineTo(x, yAt(l, w, x) + down - hgt * f);
+  }
+  ctx.stroke();
+  for (let x = x0; x < x1; x += gap) {
+    const y = yAt(l, w, x) + down - hgt;
+    poly(ctx, [x - hgt * 0.06, y + hgt * 0.02, x, y - hgt * 0.12, x + hgt * 0.06, y + hgt * 0.02]);
+  }
+}
+
+/** A chapel on the hilltop: nave, gabled roof, a tower and spire, one lit-edged arched window. */
+function chapel(ctx: CanvasRenderingContext2D, x: number, y: number, s: number, tone: LayerTone): void {
+  ctx.fillStyle = css(tone.body);
+  ctx.fillRect(x - s * 0.5, y - s * 0.35, s * 0.8, s * 0.35);
+  poly(ctx, [x - s * 0.55, y - s * 0.35, x - s * 0.1, y - s * 0.62, x + s * 0.35, y - s * 0.35]);
+  ctx.fillRect(x + s * 0.28, y - s * 0.75, s * 0.22, s * 0.75);
+  poly(ctx, [x + s * 0.26, y - s * 0.75, x + s * 0.39, y - s * 1.2, x + s * 0.52, y - s * 0.75]);
+  ctx.fillStyle = css(tone.lit, 0.55);
+  ctx.fillRect(x - s * 0.5, y - s * 0.35, s * 0.08, s * 0.35);
+  poly(ctx, [x - s * 0.55, y - s * 0.35, x - s * 0.1, y - s * 0.62, x - s * 0.08, y - s * 0.56, x - s * 0.45, y - s * 0.35]);
+  ctx.fillStyle = css(tone.shade, 0.8);
+  ctx.fillRect(x + s * 0.42, y - s * 0.75, s * 0.08, s * 0.75);
+  ctx.fillStyle = css(mix(tone.shade, [0, 0, 0], 0.3));
+  ctx.beginPath();
+  ctx.moveTo(x + s * 0.34, y - s * 0.42);
+  ctx.lineTo(x + s * 0.34, y - s * 0.52);
+  ctx.arc(x + s * 0.39, y - s * 0.52, s * 0.05, Math.PI, 0);
+  ctx.lineTo(x + s * 0.44, y - s * 0.42);
+  ctx.fill();
+}
+
+function paintGraves(s: Scene): void {
+  const { w, h, rnd, tones, haze, seed, th } = s;
+  // A long low hill with the chapel on its crown and bare trees along it.
+  const cx = rnd(0, 1420) * w;
+  const fl = sampleLine(w, (x) => h * 0.68 - h * 0.05 * fbm(x, w, 3, 3, seed) - h * 0.07 * Math.max(0, 1 - (apart(x, cx, w) / (h * 0.5)) ** 2));
+  wrapped(w, cx, (x) => chapel(s.far, x, yAt(fl, w, x) + h * 0.01, h * 0.24, tones[0]));
+  land(s.far, w, fl, h, tones[0], 0.35, 0.3);
+  const farBare = mix(tones[0].shade, tones[0].body, 0.3);
+  for (let i = 0; i < 7; i++) {
+    const px = rnd(i, 1421) * w;
+    if (apart(px, cx, w) < h * 0.12) continue;
+    wrapped(w, px, (x) => bareTree(s.far, x, yAt(fl, w, x) + h * 0.006, h * (0.06 + rnd(i, 1422) * 0.05), farBare, rnd, 1430 + i));
+  }
+  mist(s.far, w, h * 0.6, h * 0.78, haze, 0.55);
+
+  // The burial ground down the slope: rows of stones behind a railing, a crooked tree over them.
+  const mt = tones[1];
+  const ml = sampleLine(w, (x) => h * 0.78 - h * 0.07 * fbm(x, w, 3, 3, seed + 7));
+  land(s.mid, w, ml, h, mt, 0.4, 0.3);
+  const stone = setBack(th, rgbOf(th.details[2].colors[0]), 1);
+  for (let row = 0; row < 3; row++) {
+    for (let i = 0, x = rnd(row, 1440) * h * 0.05; x < w; i++) {
+      const q = row * 200 + i;
+      const sz = h * (0.022 + rnd(q, 1441) * 0.018) * (1 + row * 0.25);
+      if (rnd(q, 1442) < 0.75) {
+        const px = x;
+        wrapped(w, px, (wx) => headstone(s.mid, wx, yAt(ml, w, wx) + h * (0.012 + row * 0.03), sz, stone, rnd, q));
+      }
+      x += sz * (1.4 + rnd(q, 1443) * 2.5);
+    }
+  }
+  const tx = rnd(1, 1450) * w;
+  wrapped(w, tx, (x) => bareTree(s.mid, x, yAt(ml, w, x) + h * 0.01, h * 0.2, mix(mt.shade, rgbOf(th.outline), 0.3), rnd, 1451));
+  mist(s.mid, w, h * 0.74, h * 0.94, haze, 0.35);
+
+  const nt = tones[2];
+  const nl = sampleLine(w, (x) => h * 0.9 - h * 0.04 * fbm(x, w, 3, 3, seed + 9));
+  land(s.near, w, nl, h, nt, 0.4, 0.3);
+  const nearStone = setBack(th, rgbOf(th.details[2].colors[0]), 2);
+  for (let i = 0; i < 6; i++) {
+    const px = ((i + rnd(i, 1460)) * w) / 6;
+    wrapped(w, px, (x) => headstone(s.near, x, yAt(nl, w, x) - h * 0.004, h * (0.07 + rnd(i, 1461) * 0.04), nearStone, rnd, 1470 + i));
+  }
+  railing(s.near, w, nl, 0, w, h * 0.06, h * 0.03, mix(nt.shade, rgbOf(th.outline), 0.4));
+}
+
+// Toy box
+
+/** Wallpaper: stripes of two near shades and a small sprig in every other one. */
+function paintWallpaper({ sky, th, w, h, horizon, unit }: SkyFrame): void {
+  const base = rgbOf(th.skyBottom);
+  const stripe = unit * 0.05;
+  const n = Math.max(2, Math.round(w / (stripe * 2)));
+  const sw = w / n / 2;
+  sky.fillStyle = css(mix(base, rgbOf(th.hills[1]), 0.12), 0.6);
+  for (let i = 0; i < n; i++) sky.fillRect(i * sw * 2, 0, sw, h);
+  sky.fillStyle = css(mix(base, rgbOf(th.accent), 0.35), 0.5);
+  for (let i = 0; i < n; i++) {
+    for (let y = stripe * 0.6 + (i & 1) * stripe * 0.6; y < h; y += stripe * 1.2) {
+      const x = i * sw * 2 + sw * 1.5;
+      sky.beginPath();
+      for (let p = 0; p < 4; p++) {
+        const a = (p / 4) * TAU + 0.4;
+        sky.moveTo(x + Math.cos(a) * stripe * 0.12 + stripe * 0.07, y + Math.sin(a) * stripe * 0.12);
+        sky.arc(x + Math.cos(a) * stripe * 0.12, y + Math.sin(a) * stripe * 0.12, stripe * 0.07, 0, TAU);
+      }
+      sky.fill();
+    }
+  }
+  // The wall darkens away from the lamp, toward the ceiling.
+  const g = sky.createLinearGradient(0, 0, 0, horizon);
+  g.addColorStop(0, css(rgbOf(th.skyTop), 0.6));
+  g.addColorStop(1, css(rgbOf(th.skyTop), 0));
+  sky.fillStyle = g;
+  sky.fillRect(0, 0, w, horizon);
+}
+
+/** A wooden cube with a painted face and a letter on it, lit on top and left. */
+function letterBlock(ctx: CanvasRenderingContext2D, x: number, y: number, s: number, wood: LayerTone, face: RGB, letter: string): void {
+  const d = s * 0.22;
+  ctx.fillStyle = css(wood.lit);
+  poly(ctx, [x, y - s, x + d, y - s - d, x + s + d, y - s - d, x + s, y - s]);
+  ctx.fillStyle = css(wood.shade);
+  poly(ctx, [x + s, y - s, x + s + d, y - s - d, x + s + d, y - d, x + s, y]);
+  ctx.fillStyle = css(wood.body);
+  ctx.fillRect(x, y - s, s, s);
+  ctx.fillStyle = css(face);
+  ctx.fillRect(x + s * 0.12, y - s * 0.88, s * 0.76, s * 0.76);
+  ctx.fillStyle = css(wood.body);
+  ctx.font = `700 ${Math.round(s * 0.62)}px system-ui, sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(letter, x + s * 0.5, y - s * 0.47);
+}
+
+/** A toy engine and its trucks on a wooden track. */
+function train(ctx: CanvasRenderingContext2D, x: number, y: number, s: number, wood: LayerTone, paints: readonly RGB[]): void {
+  ctx.fillStyle = css(wood.shade);
+  ctx.fillRect(x - s * 0.2, y - s * 0.04, s * 3.6, s * 0.06);
+  for (let t = 0; t < 26; t++) ctx.fillRect(x - s * 0.2 + t * s * 0.14, y - s * 0.02, s * 0.05, s * 0.08);
+  const wheel = (wx: number, r: number) => {
+    ctx.fillStyle = css(mix(wood.shade, [0, 0, 0], 0.3));
+    ctx.beginPath();
+    ctx.arc(wx, y - s * 0.08 - r * 0.2, r, 0, TAU);
+    ctx.fill();
+    ctx.fillStyle = css(wood.lit);
+    ctx.beginPath();
+    ctx.arc(wx, y - s * 0.08 - r * 0.2, r * 0.35, 0, TAU);
+    ctx.fill();
+  };
+  // Engine: boiler, cab, chimney, buffer.
+  const base = y - s * 0.12;
+  ctx.fillStyle = css(paints[0]);
+  ctx.fillRect(x, base - s * 0.38, s * 0.7, s * 0.38);
+  ctx.fillRect(x + s * 0.62, base - s * 0.7, s * 0.38, s * 0.7);
+  ctx.fillStyle = css(wood.body);
+  ctx.fillRect(x + s * 0.12, base - s * 0.62, s * 0.14, s * 0.24);
+  ctx.fillRect(x + s * 0.58, base - s * 0.78, s * 0.48, s * 0.1);
+  ctx.fillStyle = css(wood.lit, 0.5);
+  ctx.fillRect(x, base - s * 0.38, s * 0.7, s * 0.06);
+  ctx.fillStyle = css(mix(wood.shade, [0, 0, 0], 0.2));
+  ctx.fillRect(x + s * 0.7, base - s * 0.6, s * 0.2, s * 0.18);
+  wheel(x + s * 0.15, s * 0.13);
+  wheel(x + s * 0.45, s * 0.13);
+  wheel(x + s * 0.82, s * 0.16);
+  for (let c = 0; c < 2; c++) {
+    const cx = x + s * (1.15 + c * 1.1);
+    ctx.fillStyle = css(paints[1 + c]);
+    ctx.fillRect(cx, base - s * 0.42, s * 0.95, s * 0.42);
+    ctx.fillStyle = css(wood.lit, 0.45);
+    ctx.fillRect(cx, base - s * 0.42, s * 0.95, s * 0.06);
+    ctx.fillStyle = css(wood.shade, 0.5);
+    ctx.fillRect(cx + s * 0.85, base - s * 0.42, s * 0.1, s * 0.42);
+    wheel(cx + s * 0.2, s * 0.12);
+    wheel(cx + s * 0.75, s * 0.12);
+  }
+}
+
+function paintToys(s: Scene): void {
+  const { w, h, rnd, tones, haze, th } = s;
+  const paints = [rgbOf(th.accent), rgbOf(th.crust), rgbOf(th.crustLight), rgbOf(th.soil[2])];
+  const farPaints = paints.map((p) => mix(p, haze, HAZE[0]));
+  const ft = tones[0];
+  // A shelf on the wall: books, a stacked ring toy, a spinning top.
+  const shelf = h * 0.5;
+  s.far.fillStyle = css(ft.shade, 0.35);
+  s.far.fillRect(0, shelf + h * 0.012, w, h * 0.02);
+  for (let x = 0, i = 0; x < w; i++) {
+    const bw = h * (0.012 + rnd(i, 1500) * 0.014);
+    const bh = h * (0.06 + rnd(i, 1501) * 0.05);
+    if (rnd(i, 1502) < 0.18) {
+      x += h * 0.05;
+      continue;
+    }
+    s.far.fillStyle = css(farPaints[i % 4]);
+    s.far.fillRect(x, shelf - bh, bw, bh);
+    s.far.fillStyle = css(ft.lit, 0.4);
+    s.far.fillRect(x, shelf - bh * 0.8, bw, bh * 0.06);
+    x += bw + h * 0.002;
+  }
+  s.far.fillStyle = css(ft.body);
+  s.far.fillRect(0, shelf, w, h * 0.014);
+  s.far.fillStyle = css(ft.lit, 0.6);
+  s.far.fillRect(0, shelf, w, h * 0.004);
+  // The floor meets the wall at a skirting board.
+  const fl = sampleLine(w, () => h * 0.72);
+  land(s.far, w, fl, h, ft, 0.2);
+  s.far.fillStyle = css(ft.lit, 0.5);
+  s.far.fillRect(0, h * 0.72, w, h * 0.006);
+
+  const mt = tones[1];
+  // Indoors the air is clear: the toys keep more of their paint than a hillside keeps its colour.
+  const midPaints = paints.map((p) => mix(p, haze, HAZE[1] * 0.5));
+  const ml = sampleLine(w, () => h * 0.82);
+  land(s.mid, w, ml, h, mt, 0.25);
+  const wood = setBack(th, rgbOf(th.soil[2]), 2);
+  // Towers of blocks, each a stack of cubes nudged off true.
+  for (let t = 0; t < 5; t++) {
+    const tx = ((t + rnd(t, 1510)) * w) / 5;
+    const n = 2 + Math.floor(rnd(t, 1511) * 4);
+    const bs = h * (0.06 + rnd(t, 1512) * 0.03);
+    wrapped(w, tx, (x) => {
+      for (let b = 0; b < n; b++) letterBlock(s.mid, x + (rnd(t * 9 + b, 1513) - 0.5) * bs * 0.3, h * 0.83 - b * bs, bs, wood, midPaints[(t + b) % 4], String.fromCharCode(65 + Math.floor(rnd(t * 9 + b, 1514) * 26)));
+    });
+  }
+  wrapped(w, rnd(0, 1520) * w, (x) => train(s.mid, x, h * 0.84, h * 0.12, wood, midPaints));
+  mist(s.mid, w, h * 0.78, h, haze, 0.25);
+
+  // Close by: the edge of a striped rug, a ball and a few big blocks.
+  const nt = tones[2];
+  const nl = sampleLine(w, () => h * 0.92);
+  land(s.near, w, nl, h, nt, 0.25);
+  const nearPaints = paints.map((p) => mix(p, haze, HAZE[2] * 0.4));
+  for (let b = 0; b < 4; b++) {
+    s.near.fillStyle = css(nearPaints[b % 3], 0.55);
+    s.near.fillRect(0, h * (0.925 + b * 0.018), w, h * 0.008);
+  }
+  const nearWood = setBack(th, rgbOf(th.soil[2]), 2);
+  for (let i = 0; i < 5; i++) {
+    const px = rnd(i, 1530) * w;
+    const bs = h * (0.1 + rnd(i, 1531) * 0.04);
+    wrapped(w, px, (x) => letterBlock(s.near, x, h * 0.935, bs, nearWood, nearPaints[i % 4], String.fromCharCode(65 + Math.floor(rnd(i, 1532) * 26))));
+  }
+  const bx = rnd(1, 1540) * w;
+  const br = h * 0.075;
+  wrapped(w, bx, (x) => {
+    const cy = h * 0.93 - br;
+    s.near.fillStyle = css(nearPaints[2]);
+    s.near.beginPath();
+    s.near.arc(x, cy, br, 0, TAU);
+    s.near.fill();
+    s.near.save();
+    s.near.beginPath();
+    s.near.arc(x, cy, br, 0, TAU);
+    s.near.clip();
+    s.near.fillStyle = css(nearPaints[0]);
+    s.near.fillRect(x - br, cy - br * 0.25, br * 2, br * 0.5);
+    s.near.fillStyle = css(nt.shade, 0.4);
+    s.near.beginPath();
+    s.near.arc(x + br * 0.4, cy + br * 0.4, br, 0, TAU);
+    s.near.rect(x - br * 2, cy - br * 2, br * 4, br * 4);
+    s.near.fill('evenodd');
+    s.near.restore();
+  });
+}
+
+// Kitchen
+
+/** Glazed wall tiles with pale grout, each tile its own shade and a gleam in its upper left. */
+function paintTiles({ sky, th, w, h, unit, rnd }: SkyFrame): void {
+  const base = rgbOf(th.skyBottom);
+  const n = Math.max(4, Math.round(w / (unit * 0.075)));
+  const t = w / n;
+  for (let row = 0; row * t < h; row++) {
+    for (let col = 0; col < n; col++) {
+      const x = col * t;
+      const y = row * t;
+      const tone = mix(base, rgbOf(th.hills[1]), 0.08 + rnd(row * n + col, 1600) * 0.1 + (y / h) * 0.05);
+      sky.fillStyle = css(tone);
+      sky.fillRect(x, y, t, t);
+      sky.fillStyle = css(WHITE, 0.35);
+      poly(sky, [x + t * 0.1, y + t * 0.1, x + t * 0.45, y + t * 0.1, x + t * 0.1, y + t * 0.45]);
+    }
+  }
+  sky.fillStyle = css(mix(base, WHITE, 0.5));
+  for (let col = 0; col <= n; col++) sky.fillRect(col * t - 1, 0, 2, h);
+  for (let row = 0; row * t < h; row++) sky.fillRect(0, row * t - 1, w, 2);
+}
+
+/** A glass jar with a lid, something in it, and a label. */
+function jar(ctx: CanvasRenderingContext2D, x: number, y: number, jw: number, jh: number, tone: LayerTone, fill: RGB, lid: RGB): void {
+  ctx.fillStyle = css(mix(tone.body, tone.lit, 0.5), 0.6);
+  ctx.fillRect(x - jw / 2, y - jh, jw, jh);
+  ctx.fillStyle = css(fill);
+  ctx.fillRect(x - jw / 2, y - jh * 0.65, jw, jh * 0.65);
+  ctx.fillStyle = css(lid);
+  ctx.fillRect(x - jw * 0.55, y - jh - jh * 0.12, jw * 1.1, jh * 0.14);
+  ctx.fillStyle = css(mix(tone.lit, WHITE, 0.4));
+  ctx.fillRect(x - jw * 0.3, y - jh * 0.5, jw * 0.6, jh * 0.25);
+  ctx.fillStyle = css(WHITE, 0.35);
+  ctx.fillRect(x - jw * 0.4, y - jh * 0.95, jw * 0.08, jh * 0.8);
+  ctx.fillStyle = css(tone.shade, 0.35);
+  ctx.fillRect(x + jw * 0.3, y - jh, jw * 0.2, jh);
+}
+
+/** A kettle: a domed body, spout, arched handle and lid knob, lit across from the left. */
+function kettle(ctx: CanvasRenderingContext2D, x: number, y: number, s: number, tone: LayerTone): void {
+  const g = ctx.createLinearGradient(x - s * 0.5, 0, x + s * 0.5, 0);
+  g.addColorStop(0, css(tone.lit));
+  g.addColorStop(0.35, css(tone.body));
+  g.addColorStop(1, css(tone.shade));
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.moveTo(x - s * 0.45, y);
+  ctx.bezierCurveTo(x - s * 0.55, y - s * 0.5, x - s * 0.3, y - s * 0.72, x, y - s * 0.72);
+  ctx.bezierCurveTo(x + s * 0.3, y - s * 0.72, x + s * 0.55, y - s * 0.5, x + s * 0.45, y);
+  ctx.closePath();
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(x + s * 0.38, y - s * 0.25);
+  ctx.lineTo(x + s * 0.72, y - s * 0.55);
+  ctx.lineTo(x + s * 0.74, y - s * 0.48);
+  ctx.lineTo(x + s * 0.42, y - s * 0.12);
+  ctx.fill();
+  ctx.strokeStyle = css(tone.shade);
+  ctx.lineWidth = Math.max(1, s * 0.06);
+  ctx.beginPath();
+  ctx.moveTo(x - s * 0.35, y - s * 0.6);
+  ctx.quadraticCurveTo(x - s * 0.1, y - s * 1.05, x + s * 0.3, y - s * 0.6);
+  ctx.stroke();
+  ctx.fillStyle = css(tone.shade);
+  ctx.beginPath();
+  ctx.ellipse(x, y - s * 0.74, s * 0.08, s * 0.05, 0, 0, TAU);
+  ctx.fill();
+}
+
+/** A piece of round fruit: a dimple at the top and a stalk. */
+function fruit(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, skin: LayerTone): void {
+  ctx.fillStyle = css(skin.body);
+  ctx.beginPath();
+  ctx.arc(x - r * 0.35, y - r, r * 0.75, 0, TAU);
+  ctx.arc(x + r * 0.35, y - r, r * 0.75, 0, TAU);
+  ctx.fill();
+  ctx.fillStyle = css(skin.shade, 0.6);
+  ctx.beginPath();
+  ctx.arc(x + r * 0.5, y - r * 0.8, r * 0.6, 0, TAU);
+  ctx.fill();
+  ctx.fillStyle = css(skin.lit, 0.7);
+  ctx.beginPath();
+  ctx.ellipse(x - r * 0.5, y - r * 1.3, r * 0.2, r * 0.12, -0.6, 0, TAU);
+  ctx.fill();
+  ctx.strokeStyle = css(skin.shade);
+  ctx.lineWidth = Math.max(1, r * 0.1);
+  ctx.beginPath();
+  ctx.moveTo(x, y - r * 1.6);
+  ctx.lineTo(x + r * 0.1, y - r * 2.1);
+  ctx.stroke();
+}
+
+function paintKitchen(s: Scene): void {
+  const { w, h, rnd, tones, haze, th } = s;
+  const ft = tones[0];
+  const cheese = rgbOf(th.soil[1]);
+  const rind = rgbOf(th.crust);
+  const fills = [cheese, rind, mix(rgbOf(th.outline), cheese, 0.3), mix(rgbOf(th.water), WHITE, 0.4)].map((c) => mix(c, haze, HAZE[0]));
+  // Two shelves of jars and tins on the wall.
+  for (const sy of [h * 0.3, h * 0.5]) {
+    for (let x = h * 0.02, i = 0; x < w; i++) {
+      const q = Math.round(sy) * 7 + i;
+      const jw = h * (0.03 + rnd(q, 1700) * 0.025);
+      if (rnd(q, 1701) < 0.2) {
+        x += h * 0.06;
+        continue;
+      }
+      jar(s.far, x + jw / 2, sy, jw, h * (0.05 + rnd(q, 1702) * 0.04), ft, fills[i % 4], mix(ft.shade, ft.body, 0.3));
+      x += jw + h * (0.006 + rnd(q, 1703) * 0.02);
+    }
+    s.far.fillStyle = css(ft.body);
+    s.far.fillRect(0, sy, w, h * 0.012);
+    s.far.fillStyle = css(ft.shade, 0.4);
+    s.far.fillRect(0, sy + h * 0.012, w, h * 0.012);
+  }
+
+  // The worktop at the back: kettle, a jar of spoons, a loaf, a pot of herbs.
+  const mt = tones[1];
+  const top = h * 0.8;
+  const ml = sampleLine(w, () => top);
+  land(s.mid, w, ml, h, mt, 0.2);
+  s.mid.fillStyle = css(mt.lit, 0.7);
+  s.mid.fillRect(0, top, w, h * 0.008);
+  const steel = setBack(th, mix(rgbOf(th.hills[1]), rgbOf(th.outline), 0.15), 1);
+  // One worktop thing to each quarter, so the kettle and the loaf never stand in each other.
+  const base = rnd(0, 1709) * w;
+  const slot = (i: number) => base + ((i + 0.2 + rnd(i, 1710) * 0.6) * w) / 4;
+  wrapped(w, slot(0), (x) => kettle(s.mid, x, top, h * 0.32, steel));
+  const crust = setBack(th, rind, 2);
+  wrapped(w, slot(1), (x) => {
+    // A loaf: a long dome with slashes across its top.
+    s.mid.fillStyle = css(crust.body);
+    s.mid.beginPath();
+    s.mid.ellipse(x, top, h * 0.17, h * 0.11, 0, Math.PI, TAU);
+    s.mid.fill();
+    s.mid.fillStyle = css(crust.lit, 0.6);
+    for (let k = 0; k < 3; k++) {
+      s.mid.beginPath();
+      s.mid.ellipse(x - h * 0.08 + k * h * 0.075, top - h * 0.085, h * 0.028, h * 0.009, -0.5, 0, TAU);
+      s.mid.fill();
+    }
+    s.mid.fillStyle = css(crust.shade, 0.5);
+    s.mid.beginPath();
+    s.mid.ellipse(x + h * 0.06, top, h * 0.11, h * 0.075, 0, Math.PI, TAU);
+    s.mid.fill();
+  });
+  wrapped(w, slot(2), (x) => {
+    s.mid.strokeStyle = css(steel.shade);
+    s.mid.lineWidth = Math.max(1, h * 0.006);
+    for (let k = 0; k < 4; k++) {
+      s.mid.beginPath();
+      s.mid.moveTo(x, top - h * 0.03);
+      s.mid.lineTo(x + (k - 1.5) * h * 0.025, top - h * (0.22 + (k % 2) * 0.03));
+      s.mid.stroke();
+    }
+    jar(s.mid, x, top, h * 0.09, h * 0.14, mt, mix(rind, haze, HAZE[1] * 0.6), steel.shade);
+  });
+  // A stack of plates.
+  // Blue-rimmed plates, the same blue as the water, so the stack shows against white tiles.
+  const plate = setBack(th, mix(rgbOf(th.water), WHITE, 0.25), 1);
+  wrapped(w, slot(3), (x) => {
+    for (let p = 0; p < 6; p++) {
+      const py = top - p * h * 0.012;
+      s.mid.fillStyle = css(p % 2 ? plate.shade : plate.body);
+      s.mid.beginPath();
+      s.mid.ellipse(x, py - h * 0.006, h * 0.09, h * 0.01, 0, 0, TAU);
+      s.mid.fill();
+    }
+  });
+  mist(s.mid, w, h * 0.7, h, haze, 0.15);
+
+  const nt = tones[2];
+  const nl = sampleLine(w, () => h * 0.93);
+  land(s.near, w, nl, h, nt, 0.2);
+  s.near.fillStyle = css(nt.lit, 0.6);
+  s.near.fillRect(0, h * 0.93, w, h * 0.006);
+  // Oranges and lemons rolled to the front.
+  const orange = setBack(th, rind, 2);
+  const lemon = setBack(th, rgbOf(th.soil[2]), 2);
+  for (let i = 0; i < 5; i++) {
+    const px = rnd(i, 1730) * w;
+    wrapped(w, px, (x) => fruit(s.near, x, h * 0.935, h * (0.045 + rnd(i, 1731) * 0.015), i % 2 ? orange : lemon));
+  }
+}
+
+// Rooftops at dusk
+
+/** Dusk: long bars of cloud low down, lit underneath by the sun that has gone. */
+function paintDuskBands({ sky, th, w, horizon, unit, rnd }: SkyFrame): void {
+  const lit = mix(rgbOf(th.skyBottom), WHITE, 0.25);
+  for (let i = 0; i < 6; i++) {
+    feathered(sky, w, rnd(i, 1800) * w, horizon * (0.5 + rnd(i, 1801) * 0.35), w * (0.2 + rnd(i, 1802) * 0.3), unit * (0.006 + rnd(i, 1803) * 0.008), lit, 0.35, rnd, 1810 + i);
+  }
+}
+
+/** A block of the town: a box with a roof of its own sort, chimneys, and a few windows lit for the evening. */
+function townBlock(ctx: CanvasRenderingContext2D, x: number, y: number, bw: number, bh: number, tone: LayerTone, lamp: RGB, rnd: Rnd, i: number, detail: boolean): void {
+  ctx.fillStyle = css(tone.body);
+  ctx.fillRect(x, y - bh, bw, bh + 1);
+  ctx.fillStyle = css(tone.shade, 0.6);
+  ctx.fillRect(x + bw * 0.82, y - bh, bw * 0.18, bh + 1);
+  const roof = Math.floor(rnd(i, 1) * 4);
+  ctx.fillStyle = css(tone.body);
+  if (roof === 0) poly(ctx, [x - bw * 0.04, y - bh, x + bw * 0.5, y - bh - bw * 0.35, x + bw * 1.04, y - bh]);
+  else if (roof === 1) {
+    ctx.beginPath();
+    ctx.arc(x + bw * 0.5, y - bh, bw * 0.3, Math.PI, 0);
+    ctx.fill();
+  }
+  if (roof === 0) {
+    ctx.fillStyle = css(tone.lit, 0.45);
+    poly(ctx, [x - bw * 0.04, y - bh, x + bw * 0.5, y - bh - bw * 0.35, x + bw * 0.5, y - bh - bw * 0.3, x + bw * 0.06, y - bh]);
+  }
+  if (detail) {
+    const chimneys = 1 + Math.floor(rnd(i, 2) * 2);
+    ctx.fillStyle = css(tone.body);
+    for (let c = 0; c < chimneys; c++) {
+      const cx = x + bw * (0.15 + rnd(i * 3 + c, 3) * 0.6);
+      const ch = bw * (0.12 + rnd(i * 3 + c, 4) * 0.12);
+      ctx.fillRect(cx, y - bh - ch - (roof === 0 ? bw * 0.1 : 0), bw * 0.08, ch + bw * 0.1);
+    }
+    if (rnd(i, 5) < 0.35) {
+      // A water tower on legs: a barrel with a pointed cap.
+      const tx = x + bw * 0.55;
+      const tw = bw * 0.28;
+      const ty = y - bh - bw * 0.2;
+      ctx.strokeStyle = css(tone.shade);
+      ctx.lineWidth = Math.max(1, bw * 0.02);
+      ctx.beginPath();
+      for (const f of [-0.4, 0.4]) {
+        ctx.moveTo(tx + tw * f, y - bh);
+        ctx.lineTo(tx + tw * f * 0.8, ty);
+      }
+      ctx.moveTo(tx - tw * 0.4, y - bh - bw * 0.08);
+      ctx.lineTo(tx + tw * 0.4, ty + bw * 0.02);
+      ctx.stroke();
+      ctx.fillStyle = css(tone.body);
+      ctx.fillRect(tx - tw * 0.5, ty - tw * 0.9, tw, tw * 0.9);
+      poly(ctx, [tx - tw * 0.58, ty - tw * 0.9, tx, ty - tw * 1.35, tx + tw * 0.58, ty - tw * 0.9]);
+      ctx.fillStyle = css(tone.lit, 0.45);
+      ctx.fillRect(tx - tw * 0.5, ty - tw * 0.9, tw * 0.2, tw * 0.9);
+      ctx.fillStyle = css(tone.shade, 0.5);
+      for (const f of [0.3, 0.65]) ctx.fillRect(tx - tw * 0.5, ty - tw * 0.9 + tw * 0.9 * f, tw, Math.max(1, tw * 0.05));
+    }
+  }
+  const win = Math.max(1.5, bw * 0.07);
+  for (let r = 0; r < Math.floor(bh / (win * 2.4)) - 1; r++) {
+    for (let c = 0; c < Math.floor(bw / (win * 2.2)) - 1; c++) {
+      const q = i * 400 + r * 20 + c;
+      if (rnd(q, 6) > 0.22) continue;
+      ctx.fillStyle = css(lamp, 0.85);
+      ctx.fillRect(x + win * (1 + c * 2.2), y - bh + win * (1.2 + r * 2.4), win, win * 1.3);
+    }
+  }
+}
+
+function paintRoofs(s: Scene): void {
+  const { w, h, rnd, tones, haze, th } = s;
+  const lamp = mix(rgbOf(th.crustLight), mix(rgbOf(th.skyBottom), WHITE, 0.5), 0.75);
+  const ft = tones[0];
+  // The far city: towers and domes standing against the afterglow.
+  for (let x = 0, i = 0; x < w; i++) {
+    const bw = h * (0.04 + rnd(i, 1900) * 0.06);
+    const bh = h * (0.08 + rnd(i, 1901) ** 2 * 0.22);
+    townBlock(s.far, x, h * 0.72, bw, bh, ft, mix(lamp, haze, HAZE[0]), rnd, 2000 + i, false);
+    if (rnd(i, 1902) < 0.12) {
+      s.far.fillStyle = css(ft.body);
+      poly(s.far, [x + bw * 0.4, h * 0.72 - bh, x + bw * 0.5, h * 0.72 - bh - h * 0.12, x + bw * 0.6, h * 0.72 - bh]);
+    }
+    x += bw + h * 0.004;
+  }
+  s.far.fillStyle = css(ft.body);
+  s.far.fillRect(0, h * 0.72, w, h * 0.28);
+  mist(s.far, w, h * 0.55, h * 0.8, haze, 0.5);
+
+  const mt = tones[1];
+  for (let x = 0, i = 0; x < w; i++) {
+    const bw = h * (0.08 + rnd(i, 1910) * 0.08);
+    const bh = h * (0.08 + rnd(i, 1911) * 0.12);
+    townBlock(s.mid, x, h * 0.86, bw, bh, mt, mix(lamp, haze, HAZE[1]), rnd, 2400 + i, true);
+    x += bw + h * (0.004 + rnd(i, 1912) * 0.02);
+  }
+  s.mid.fillStyle = css(mt.body);
+  s.mid.fillRect(0, h * 0.86, w, h * 0.14);
+  mist(s.mid, w, h * 0.75, h, haze, 0.3);
+
+  // Our own roof's ridge close by: slates, chimney stacks with pots, an aerial.
+  const nt = tones[2];
+  const nl = sampleLine(w, (x) => h * 0.92 - h * 0.035 * Math.abs(Math.sin((x / w) * Math.PI * 2 + rnd(0, 1920) * 6)));
+  land(s.near, w, nl, h, nt, 0.3, 0.4);
+  s.near.save();
+  s.near.globalCompositeOperation = 'source-atop';
+  s.near.strokeStyle = css(nt.shade, 0.5);
+  s.near.lineWidth = Math.max(1, h * 0.002);
+  for (let r = 1; r < 6; r++) {
+    s.near.beginPath();
+    for (let x = 0; x <= w; x += nl.step * 2) s.near.lineTo(x, yAt(nl, w, x) + r * h * 0.014);
+    s.near.stroke();
+  }
+  s.near.restore();
+  for (let i = 0; i < 3; i++) {
+    const px = ((i + rnd(i, 1930)) * w) / 3;
+    wrapped(w, px, (x) => {
+      const y = yAt(nl, w, x) + h * 0.01;
+      const cw = h * 0.05;
+      const ch = h * (0.07 + rnd(i, 1931) * 0.04);
+      s.near.fillStyle = css(nt.body);
+      s.near.fillRect(x, y - ch, cw, ch);
+      s.near.fillStyle = css(nt.lit, 0.4);
+      s.near.fillRect(x, y - ch, cw * 0.2, ch);
+      s.near.fillStyle = css(nt.shade);
+      s.near.fillRect(x - cw * 0.08, y - ch - h * 0.008, cw * 1.16, h * 0.01);
+      for (let p = 0; p < 3; p++) s.near.fillRect(x + cw * (0.08 + p * 0.3), y - ch - h * 0.03, cw * 0.2, h * 0.025);
+      if (i === 1) {
+        s.near.strokeStyle = css(nt.shade);
+        s.near.lineWidth = Math.max(1, h * 0.003);
+        s.near.beginPath();
+        s.near.moveTo(x + cw * 0.5, y - ch - h * 0.03);
+        s.near.lineTo(x + cw * 0.5, y - ch - h * 0.12);
+        for (let a = 0; a < 4; a++) {
+          const ay = y - ch - h * (0.07 + a * 0.013);
+          s.near.moveTo(x + cw * 0.5 - h * (0.03 - a * 0.005), ay);
+          s.near.lineTo(x + cw * 0.5 + h * (0.03 - a * 0.005), ay);
+        }
+        s.near.stroke();
+      }
+    });
+  }
+}
+
+// Clockwork
+
+/** A clock on the workshop wall, its brass rim lit high on the left; the hands stop where the seed set them. */
+function paintClockFace({ sky, th, w, h, horizon, unit, rnd }: SkyFrame): void {
+  // Panelling: boards and their joints, a touch lighter low down where the lamp falls.
+  const board = unit * 0.09;
+  sky.fillStyle = css(rgbOf(th.outline), 0.12);
+  for (let x = 0; x < w; x += board) sky.fillRect(x, 0, Math.max(1, unit * 0.003), h);
+  const brass = rgbOf(th.crust);
+  const cx = w * (0.25 + rnd(0, 2100) * 0.5);
+  const cy = horizon * 0.42;
+  const r = unit * 0.17;
+  sky.fillStyle = css(mix(brass, rgbOf(th.skyTop), 0.55));
+  sky.beginPath();
+  sky.arc(cx, cy, r * 1.12, 0, TAU);
+  sky.fill();
+  sky.fillStyle = css(mix(mix(brass, rgbOf(th.crustLight), 0.5), rgbOf(th.skyTop), 0.35));
+  sky.beginPath();
+  sky.arc(cx - r * 0.04, cy - r * 0.04, r * 1.06, Math.PI * 0.75, Math.PI * 1.75);
+  sky.arc(cx, cy, r, Math.PI * 1.75, Math.PI * 0.75, true);
+  sky.fill();
+  sky.fillStyle = css(mix(rgbOf(th.haze), WHITE, 0.45));
+  sky.beginPath();
+  sky.arc(cx, cy, r, 0, TAU);
+  sky.fill();
+  const ink = mix(rgbOf(th.outline), rgbOf(th.haze), 0.3);
+  sky.strokeStyle = css(ink);
+  sky.lineCap = 'round';
+  for (let t = 0; t < 60; t++) {
+    const a = (t / 60) * TAU;
+    const long = t % 5 === 0;
+    sky.lineWidth = Math.max(1, r * (long ? 0.035 : 0.012));
+    sky.beginPath();
+    sky.moveTo(cx + Math.cos(a) * r * (long ? 0.78 : 0.86), cy + Math.sin(a) * r * (long ? 0.78 : 0.86));
+    sky.lineTo(cx + Math.cos(a) * r * 0.92, cy + Math.sin(a) * r * 0.92);
+    sky.stroke();
+  }
+  const hour = rnd(1, 2100) * TAU;
+  const minute = rnd(2, 2100) * TAU;
+  for (const [a, len, wid] of [[hour, 0.5, 0.06], [minute, 0.75, 0.035]] as const) {
+    sky.lineWidth = Math.max(1, r * wid);
+    sky.beginPath();
+    sky.moveTo(cx, cy);
+    sky.lineTo(cx + Math.sin(a) * r * len, cy - Math.cos(a) * r * len);
+    sky.stroke();
+  }
+  sky.fillStyle = css(brass);
+  sky.beginPath();
+  sky.arc(cx, cy, r * 0.06, 0, TAU);
+  sky.fill();
+}
+
+/** A gear: toothed rim, spoked web and a hub, lit high on the left and shaded low on the right. */
+function gearWheel(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, teeth: number, turn: number, tone: LayerTone): void {
+  const rim = new Path2D();
+  const tooth = r * 0.14;
+  for (let t = 0; t < teeth; t++) {
+    const a0 = turn + (t / teeth) * TAU;
+    const step = TAU / teeth;
+    const pts: [number, number][] = [[a0, r], [a0 + step * 0.12, r + tooth], [a0 + step * 0.42, r + tooth], [a0 + step * 0.54, r], [a0 + step, r]];
+    for (const [a, rr] of pts) {
+      if (t === 0 && a === a0) rim.moveTo(x + Math.cos(a) * rr, y + Math.sin(a) * rr);
+      else rim.lineTo(x + Math.cos(a) * rr, y + Math.sin(a) * rr);
+    }
+  }
+  rim.closePath();
+  const spokes = teeth > 14 ? 6 : 4;
+  // Windows between the spokes, cut through the web.
+  for (let k = 0; k < spokes; k++) {
+    const a0 = turn + (k / spokes) * TAU + 0.18;
+    const a1 = turn + ((k + 1) / spokes) * TAU - 0.18;
+    rim.moveTo(x + Math.cos(a0) * r * 0.78, y + Math.sin(a0) * r * 0.78);
+    rim.arc(x, y, r * 0.78, a0, a1);
+    rim.arc(x, y, r * 0.3, a1 - 0.05, a0 + 0.05, true);
+    rim.closePath();
+  }
+  ctx.fillStyle = css(tone.body);
+  ctx.fill(rim, 'evenodd');
+  ctx.save();
+  ctx.clip(rim, 'evenodd');
+  ctx.fillStyle = css(tone.shade, 0.55);
+  ctx.beginPath();
+  ctx.arc(x + r * 0.35, y + r * 0.35, r * 1.2, 0, TAU);
+  ctx.rect(x - r * 3, y - r * 3, r * 6, r * 6);
+  ctx.fill('evenodd');
+  ctx.fillStyle = css(tone.shade, 0.55);
+  ctx.beginPath();
+  ctx.arc(x + r * 0.5, y + r * 0.5, r * 1.15, 0, TAU);
+  ctx.fill();
+  ctx.restore();
+  ctx.fillStyle = css(tone.lit, 0.6);
+  ctx.beginPath();
+  ctx.arc(x, y, r * 0.16, 0, TAU);
+  ctx.fill();
+  ctx.fillStyle = css(tone.shade);
+  ctx.beginPath();
+  ctx.arc(x, y, r * 0.07, 0, TAU);
+  ctx.fill();
+}
+
+/** A train of gears meshing in a chain from `x`, each next one set where its teeth meet the last. */
+// Gears are only placed where they clear every gear already on the layer, so a train meshes
+// with its neighbour and never sits on top of another wheel.
+type Placed = { x: number; y: number; r: number }[];
+function clears(placed: Placed, w: number, x: number, y: number, r: number): boolean {
+  return placed.every((p) => Math.hypot(apart(p.x, x, w), p.y - y) > (p.r + r) * 1.02);
+}
+function gearTrain(ctx: CanvasRenderingContext2D, w: number, x: number, y: number, size: number, count: number, tone: LayerTone, rnd: Rnd, k: number, placed: Placed): void {
+  let gx = x;
+  let gy = y;
+  let r = size * (0.6 + rnd(0, k) * 0.4);
+  if (!clears(placed, w, gx, gy, r)) return;
+  for (let g = 0; g < count; g++) {
+    const teeth = Math.max(8, Math.round(r / (size * 0.07)));
+    placed.push({ x: gx, y: gy, r });
+    wrapped(w, gx, (px) => gearWheel(ctx, px, gy, r, teeth, rnd(g, k + 1) * TAU, tone));
+    const next = size * (0.3 + rnd(g, k + 2) * 0.6);
+    const d = (r + next) * 1.05;
+    let found = false;
+    for (let tries = 0; tries < 4 && !found; tries++) {
+      const a = -0.9 + rnd(g * 4 + tries, k + 3) * 1.4;
+      const nx = gx + Math.cos(a) * d;
+      const ny = gy + Math.sin(a) * d;
+      if (clears(placed, w, nx, ny, next)) {
+        gx = nx;
+        gy = ny;
+        found = true;
+      }
+    }
+    if (!found) return;
+    r = next;
+  }
+}
+function paintGears(s: Scene): void {
+  const { w, h, rnd, tones, haze } = s;
+  const farGears: Placed = [];
+  for (let i = 0; i < 4; i++) gearTrain(s.far, w, ((i + rnd(i, 2200)) * w) / 4, h * (0.55 + rnd(i, 2201) * 0.1), h * 0.12, 3, tones[0], rnd, 2210 + i * 5, farGears);
+  const fl = sampleLine(w, () => h * 0.74);
+  land(s.far, w, fl, h, tones[0], 0.2);
+  mist(s.far, w, h * 0.5, h * 0.8, haze, 0.45);
+
+  const mt = tones[1];
+  // A pendulum hanging from a bracket, swung a little off true.
+  const px = rnd(0, 2230) * w;
+  wrapped(w, px, (x) => {
+    const sw = (rnd(1, 2230) - 0.5) * 0.4;
+    const len = h * 0.36;
+    const bx = x + Math.sin(sw) * len;
+    const by = h * 0.36 + Math.cos(sw) * len;
+    s.mid.strokeStyle = css(mt.shade);
+    s.mid.lineWidth = Math.max(1, h * 0.006);
+    s.mid.beginPath();
+    s.mid.moveTo(x, h * 0.36);
+    s.mid.lineTo(bx, by);
+    s.mid.stroke();
+    s.mid.fillStyle = css(mt.body);
+    s.mid.beginPath();
+    s.mid.arc(bx, by, h * 0.045, 0, TAU);
+    s.mid.fill();
+    s.mid.fillStyle = css(mt.lit, 0.6);
+    s.mid.beginPath();
+    s.mid.arc(bx - h * 0.012, by - h * 0.012, h * 0.018, 0, TAU);
+    s.mid.fill();
+  });
+  const midGears: Placed = [];
+  for (let i = 0; i < 3; i++) gearTrain(s.mid, w, ((i + rnd(i, 2240)) * w) / 3, h * (0.74 + rnd(i, 2241) * 0.06), h * 0.1, 4, mt, rnd, 2250 + i * 5, midGears);
+  const ml = sampleLine(w, () => h * 0.85);
+  land(s.mid, w, ml, h, mt, 0.2);
+  s.mid.fillStyle = css(mt.lit, 0.5);
+  s.mid.fillRect(0, h * 0.85, w, h * 0.005);
+  mist(s.mid, w, h * 0.7, h, haze, 0.2);
+
+  // The bench: its edge, a coiled spring and loose gears lying on it.
+  const nt = tones[2];
+  const nl = sampleLine(w, () => h * 0.93);
+  land(s.near, w, nl, h, nt, 0.2);
+  s.near.fillStyle = css(nt.lit, 0.5);
+  s.near.fillRect(0, h * 0.93, w, h * 0.006);
+  for (let i = 0; i < 4; i++) {
+    const gx = rnd(i, 2260) * w;
+    const r = h * (0.025 + rnd(i, 2261) * 0.03);
+    wrapped(w, gx, (x) => gearWheel(s.near, x, h * 0.93 - r * 0.3, r, Math.round(10 + r / (h * 0.004)), rnd(i, 2262) * TAU, nt));
+  }
+  const sx = rnd(9, 2260) * w;
+  wrapped(w, sx, (x) => {
+    s.near.strokeStyle = css(nt.lit);
+    s.near.lineWidth = Math.max(1, h * 0.005);
+    s.near.beginPath();
+    for (let t = 0; t <= 1; t += 0.01) {
+      const a = t * TAU * 7;
+      s.near.lineTo(x + t * h * 0.12 + Math.cos(a) * h * 0.006, h * 0.93 - h * 0.025 + Math.sin(a) * h * 0.022);
+    }
+    s.near.stroke();
+  });
+}
+
 const PAINTERS: Record<Theme['horizon'], (s: Scene) => void> = {
   islands: paintIslands,
   hills: paintHills,
@@ -3369,6 +5426,29 @@ const PAINTERS: Record<Theme['horizon'], (s: Scene) => void> = {
   floaters: paintFloaters,
   cliffs: paintCliffs,
   spires: paintSpires,
+  sweets: paintSweets,
+  moon: paintMoon,
+  temples: paintTemples,
+  dunes: paintDunes,
+  woods: paintWoods,
+  scrap: paintScrap,
+  seabed: paintSeabed,
+  graves: paintGraves,
+  toys: paintToys,
+  kitchen: paintKitchen,
+  roofs: paintRoofs,
+  gears: paintGears,
+};
+
+/** What some skies hold besides cloud, painted on the sky layer, which the screen never slides. */
+const SKIES: Partial<Record<Theme['horizon'], (f: SkyFrame) => void>> = {
+  moon: paintSpace,
+  seabed: paintSeaLight,
+  graves: paintMoonrise,
+  toys: paintWallpaper,
+  kitchen: paintTiles,
+  roofs: paintDuskBands,
+  gears: paintClockFace,
 };
 
 /** Where the haze is brightest: the far skyline's foot. */
@@ -3409,6 +5489,7 @@ export function paintBackground(theme: ThemeId, viewW: number, viewH: number, se
   // this one's; its top and bottom rows are drawn out to fill the rest.
   const tall = Math.min(h, Math.round(w * 0.75));
   const lift = Math.round(HORIZON * (h - tall));
+  SKIES[th.horizon]?.({ sky: sc, th, w, h, horizon: h * HORIZON, unit: tall, rnd });
   if (tall === h) {
     paintClouds(sc, th, w, h, h * HORIZON, rnd);
     const [far, fc] = makeCanvas(w, h);
