@@ -69,7 +69,7 @@ export function MapPicker({
 
   return (
     <div className={styles.grid} role="radiogroup" aria-label="Map">
-      {tile('random', 'Random', <span className={styles.unknown}>?</span>)}
+      {tile('random', 'Random', <span className={styles.unknown} aria-hidden="true">?</span>)}
       {MAP_DESIGN_IDS.map((id) =>
         tile(id, MAP_DESIGNS[id].name, <MapPicture cover={covers[id]} theme={ground === 'map' ? MAP_DESIGNS[id].theme : ground} />)
       )}
