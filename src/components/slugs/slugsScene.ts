@@ -66,10 +66,12 @@ export interface Battlefield {
   destroy(): void;
 }
 
-/** Mean frame time (ms) over SLOW_SPAN (ms) above which a span counts as slow; SLOW_RUNS slow spans in a row drop the picture to its cheaper tier. */
+/** Mean frame time (ms) over SLOW_SPAN (ms) above which a span counts as slow; SLOW_RUNS slow spans in a row drop the picture a step: see watchPace. */
 const SLOW_FRAME_MS = 22;
 const SLOW_SPAN = 2000;
 const SLOW_RUNS = 2;
+/** ms at the lower resolution since frames were last slow before the screen's own is tried again, the once. */
+const RES_RETRY = 30000;
 /** World px of empty space the camera may show left and right of the map, and of sky above it for high shots. */
 const SIDE = 160;
 const SKY = 520;
@@ -98,6 +100,16 @@ const ROPE_RUN = 64;
 const ROPE_RES = 8;
 
 const hex = (css: string) => parseInt(css.slice(1), 16);
+
+/**
+ * Put a text where its picture covers whole canvas px. It is drawn as a texture, and one whose corner lies between
+ * px is filtered across them: a label 79 px wide, centred on a whole px, sat half a px off and read soft.
+ */
+function place(text: Phaser.GameObjects.Text, x: number, y: number) {
+  const ox = text.width * text.originX;
+  const oy = text.height * text.originY;
+  return text.setPosition(Math.round(x - ox) + ox, Math.round(y - oy) + oy);
+}
 
 /** What a slug wears over its pose: a jetpack, lit or not, or a parachute. */
 type Gear = 'none' | 'jet' | 'chute';
@@ -155,13 +167,17 @@ interface SlugView {
 class SlugsScene extends Phaser.Scene {
   private hooks: SceneHooks;
   private dpr: number;
-  private lowerRes: () => void;
+  private setRes: (full: boolean) => void;
   /** Dropped to once, for good, when frames stay slow: see watchPace. */
   private lean = false;
+  /** One canvas px per CSS px, taken when the lean tier was still slow; when frames were last slow on it; whether the screen's own has had its second go. */
+  private lowRes = false;
+  private lowAt = 0;
+  private retried = false;
   /** prefers-reduced-motion, read once when the match starts. */
   private reduced = prefersReducedMotion();
   private zips!: ZipLayer;
-  private pace = { from: -1, frames: 0, after: -1, slow: 0 };
+  private pace = { from: -1, frames: 0, after: -1, slow: 0, rules: 0 };
   private bgCam!: Phaser.Cameras.Scene2D.Camera;
   private worldCam!: Phaser.Cameras.Scene2D.Camera;
   private uiCam!: Phaser.Cameras.Scene2D.Camera;
@@ -243,11 +259,11 @@ class SlugsScene extends Phaser.Scene {
     skip: boolean;
   } | null = null;
 
-  constructor(hooks: SceneHooks, dpr: number, lowerRes: () => void) {
+  constructor(hooks: SceneHooks, dpr: number, setRes: (full: boolean) => void) {
     super({ key: 'slugs' });
     this.hooks = hooks;
     this.dpr = dpr;
-    this.lowerRes = lowerRes;
+    this.setRes = setRes;
     this.look = waterLook(hooks.theme);
   }
 
@@ -340,8 +356,8 @@ class SlugsScene extends Phaser.Scene {
   private buildTerrain(state: SlugsState) {
     // The same match run again from the start keeps its burns; a new map starts clean.
     const before = this.land && state.seed === this.terrainSeed ? this.land.canvas : undefined;
-    // The lean tier paints a quarter of the px; a match already painted keeps its canvas.
-    const k = this.lean ? 1 : LAND_RES;
+    // At the lower resolution a quarter of the px are painted; a match already painted keeps its canvas.
+    const k = this.lowRes ? 1 : LAND_RES;
     const canvas = paintTerrain(state.terrain, W, H, this.hooks.theme, state.seed, before, k);
     this.land?.destroy();
     this.terrainSeed = state.seed;
@@ -688,7 +704,9 @@ class SlugsScene extends Phaser.Scene {
     }
     const before = this.state.tick;
     const input = this.hooks.input();
-    this.state = this.hooks.driver.tick(performance.now(), input);
+    const asked = performance.now();
+    this.state = this.hooks.driver.tick(asked, input);
+    this.pace.rules += performance.now() - asked;
     const ran = this.state.tick - before;
     if (ran) this.hooks.delivered();
     if (input.act) this.acts.push(input.act);
@@ -788,7 +806,7 @@ class SlugsScene extends Phaser.Scene {
       return;
     }
     play.r.state.events = events;
-    play.marker.setPosition(this.scale.width / 2, this.hudCover().top + 8 * this.dpr);
+    place(play.marker, this.scale.width / 2, this.hudCover().top + 8 * this.dpr);
     this.draw(time, delta);
   }
 
@@ -805,35 +823,57 @@ class SlugsScene extends Phaser.Scene {
   }
 
   /**
-   * An old laptop that cannot hold the frame rate gets a cheaper picture: one canvas
-   * px per CSS px, half the particles, a coarser water line and a still sky. Judged on
-   * the mean frame over two seconds, after the first three (loading is not the pace),
-   * and only when two such spans in a row are slow: a computer's turn can make one span
-   * slow on a machine that holds 60 the rest of the time (measured at 6x CPU throttle:
-   * single spans of 22 to 27 ms between runs of 16.7). It never steps back up, so the
+   * An old laptop that cannot hold the frame rate gets a cheaper picture, in two steps.
+   * First the lean tier: half the particles, a coarser water line and a still sky. Then,
+   * if frames are still slow on that, one canvas px per CSS px, which is the step that
+   * shows: on a dense screen everything drawn goes soft. So it is taken last, and after
+   * RES_RETRY without a slow run the screen's own density gets one more go, since what
+   * was slow may have passed; slow again and it stays low. The lean tier never steps back up, so the
    * picture does not flip between the two.
+   *
+   * Judged on the mean frame over two seconds, after the first three (loading is not the
+   * pace), and only when two such spans in a row are slow. The rules' own time is left
+   * out of the mean: a computer choosing its shot holds frames up on any machine
+   * (measured at 6x CPU throttle: single spans of 22 to 27 ms between runs of 16.7), and
+   * no cheaper picture gives that time back. Both steps used to be taken at once, on
+   * frame times alone, and a few seconds held up by anything (this was seen on a machine
+   * that draws a frame in 1 ms) left the match at half resolution to its end.
    */
   private watchPace(time: number, delta: number) {
-    if (this.lean) return;
+    if (this.lowRes && this.retried) return;
     if (this.pace.after < 0) this.pace.after = time + 3000;
     // A hidden tab or a paused debugger is not a slow machine.
     if (time < this.pace.after || delta > 250 || this.pace.from < 0) {
       this.pace.from = time;
       this.pace.frames = 0;
       this.pace.slow = 0;
+      this.pace.rules = 0;
       return;
     }
     this.pace.frames++;
     const span = time - this.pace.from;
     if (span < SLOW_SPAN) return;
-    this.pace.slow = span / this.pace.frames > SLOW_FRAME_MS ? this.pace.slow + 1 : 0;
+    this.pace.slow = (span - this.pace.rules) / this.pace.frames > SLOW_FRAME_MS ? this.pace.slow + 1 : 0;
     if (this.pace.slow >= SLOW_RUNS) {
-      this.lean = true;
-      this.fx.lean = true;
-      this.lowerRes();
+      this.pace.slow = 0;
+      if (!this.lean) {
+        this.lean = true;
+        this.fx.lean = true;
+      } else {
+        if (!this.lowRes) this.setRes(false);
+        this.lowRes = true;
+        this.lowAt = time;
+      }
+    } else if (this.lowRes && this.pace.slow === 0 && time - this.lowAt >= RES_RETRY) {
+      this.lowRes = false;
+      this.retried = true;
+      this.setRes(true);
+      // The canvas and the sky are made again at the new size, which is not the pace either.
+      this.pace.after = time + 3000;
     }
     this.pace.from = time;
     this.pace.frames = 0;
+    this.pace.rules = 0;
   }
 
   /** Called when the canvas is redrawn at a new number of canvas px per CSS px: text is sized in canvas px. */
@@ -1185,7 +1225,7 @@ class SlugsScene extends Phaser.Scene {
       const seen = at.x >= 0 && at.x <= this.scale.width && at.y >= 0 && at.y <= this.scale.height;
       const lx = seen ? Math.max(half + m, Math.min(this.scale.width - half - m, at.x)) : at.x;
       const ly = seen ? Math.max(cover.top + view.label.height + m, Math.min(this.scale.height - cover.bottom - m, at.y)) : at.y;
-      view.label.setVisible(true).setPosition(Math.round(lx), Math.round(ly));
+      place(view.label.setVisible(true), lx, ly);
       if (seen) shown.push(view.label);
     });
     this.unstackLabels(shown, this.slugs[s.active]?.label);
@@ -1206,7 +1246,7 @@ class SlugsScene extends Phaser.Scene {
           Math.abs(p.x - label.x) * 2 < p.width + label.width && label.y > p.y - p.height - gap && label.y - label.height - gap < p.y
         );
         if (!over) break;
-        label.setY(over.y - over.height - gap);
+        place(label, label.x, over.y - over.height - gap);
       }
       placed.push(label);
     }
@@ -1397,7 +1437,7 @@ class SlugsScene extends Phaser.Scene {
       // A fuse is shown in whole seconds, the way it was set.
       if (p.fuse > 0) {
         const at = this.toScreen(x, y - 9);
-        view.fuse.setVisible(true).setText(`${Math.ceil(p.fuse / 50)}`).setPosition(Math.round(at.x), Math.round(at.y));
+        place(view.fuse.setVisible(true).setText(`${Math.ceil(p.fuse / 50)}`), at.x, at.y);
       } else view.fuse.setVisible(false);
     });
   }
@@ -1553,7 +1593,7 @@ export function startBattlefield(parent: HTMLElement, hooks: SceneHooks): Battle
   let dpr = Math.min(2, window.devicePixelRatio || 1);
   const size = () => ({ w: Math.max(1, Math.round(parent.clientWidth * dpr)), h: Math.max(1, Math.round(parent.clientHeight * dpr)) });
   const first = size();
-  let leaned = false;
+  let lowered = false;
   const changeDpr = (next: number) => {
     if (next === dpr) return;
     dpr = next;
@@ -1569,12 +1609,12 @@ export function startBattlefield(parent: HTMLElement, hooks: SceneHooks): Battle
       game.canvas.style.height = '100%';
     }
   };
-  const scene = new SlugsScene(hooks, dpr, () => {
-    leaned = true;
-    changeDpr(1);
+  const scene = new SlugsScene(hooks, dpr, (full) => {
+    lowered = !full;
+    changeDpr(full ? Math.min(2, window.devicePixelRatio || 1) : 1);
   });
-  // Dragged to a screen of another density, the canvas is redrawn at that density, unless it has already dropped
-  // to 1 for speed. The query only fires on leaving the density it names, so it is asked again after each change.
+  // Dragged to a screen of another density, the canvas is redrawn at that density, unless it is held
+  // at 1 for speed. The query only fires on leaving the density it names, so it is asked again after each change.
   let density: MediaQueryList | null = null;
   const watchDensity = () => {
     density?.removeEventListener('change', onDensity);
@@ -1582,7 +1622,7 @@ export function startBattlefield(parent: HTMLElement, hooks: SceneHooks): Battle
     density.addEventListener('change', onDensity);
   };
   const onDensity = () => {
-    if (!leaned && scene.sys?.isActive()) changeDpr(Math.min(2, window.devicePixelRatio || 1));
+    if (!lowered && scene.sys?.isActive()) changeDpr(Math.min(2, window.devicePixelRatio || 1));
     watchDensity();
   };
   watchDensity();

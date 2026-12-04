@@ -4,6 +4,14 @@
 // world px at 2 canvas px each) is not: shrunk more than twice by plain LINEAR
 // filtering it shimmers as the overview pans. Each copy is half the one before, so
 // whichever is shown is shrunk less than twice.
+//
+// Enlarged, the land is drawn px by px. It is pixel art at 2 canvas px per world px,
+// and a dense screen at a playing zoom gives each of those 2 to 4 screen px: LINEAR
+// filtering blends neighbours right across them and the ground goes soft beside the
+// slugs, which are painted at the screen's own density. Phaser's smooth pixel art
+// sampling keeps each px its own colour and blends only over the one screen px where
+// two meet (edge contrast of a view of land at 4.6 screen px per world px, mean
+// squared step between neighbours: 237 filtered, 469 this way; 143 and 451 at 8).
 
 import * as Phaser from 'phaser';
 
@@ -22,6 +30,8 @@ export class LandLayer {
   private readonly levels: Level[] = [];
   private shown = 0;
   private visible = true;
+  /** Whether the renderer can draw a texture px by px: see show. */
+  private readonly crisp: boolean;
   /** World px painted since the last upload, or null. */
   private dirty: { x0: number; y0: number; x1: number; y1: number } | null = null;
   private scratch: HTMLCanvasElement | null = null;
@@ -34,6 +44,8 @@ export class LandLayer {
     this.scene = scene;
     this.place = place;
     this.key = key;
+    // The sampling is written with screen-space derivatives, which Phaser's shader asks for without checking.
+    this.crisp = scene.renderer instanceof Phaser.Renderer.WebGL.WebGLRenderer && scene.renderer.standardDerivativesExtension !== null;
     this.add(canvas, density);
   }
 
@@ -86,6 +98,9 @@ export class LandLayer {
     while (this.levels[this.levels.length - 1].density > zoom * 2 && this.levels[this.levels.length - 1].canvas.width > 64) this.addHalf();
     let pick = 0;
     while (pick + 1 < this.levels.length && this.levels[pick + 1].density >= zoom) pick++;
+    // Only while enlarged: shrunk, the same sampling reads between px and is the softer of the two (540 against 619
+    // on the measure above at 1.33, 878 against 961 at 1.7). At one px a px the two agree, so nothing jumps.
+    if (this.crisp) this.levels[pick].tex.setSmoothPixelArt(this.levels[pick].density < zoom);
     if (pick === this.shown) return;
     this.levels[this.shown].img.setVisible(false);
     this.shown = pick;
