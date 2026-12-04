@@ -110,9 +110,7 @@ gives Twin forts its moat back on the small field.
 
 Not done, or not seen: seven of the nine weapons, a walk across a bridge and a climb up a rope were never
 done by hand in a browser (tests only); `docs/slugs-art-direction.md` does not cover the tipped-back hats;
-the map picker's radios have no accessible name; the computer's three match-level thresholds in
-`slugsCpu.test.ts` were changed without a completed run; play on the live site was not seen by the session
-that shipped it, only the served bundle's contents.
+play on the live site was not seen by the session that shipped it, only the served bundle's contents.
 
 ## Architecture
 
