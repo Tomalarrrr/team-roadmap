@@ -112,8 +112,11 @@ describe('fetchWithTimeout', () => {
     });
   });
 
-  it('passes on an answer that has no body', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 304 })));
-    expect((await fetchWithTimeout('https://x/api', {}, 1000)).status).toBe(304);
+  it.each([204, 304])('passes on a %i, which Chrome gives an empty body', async (status) => {
+    const res = new Response(null, { status, headers: { ETag: 'tag' } });
+    Object.defineProperty(res, 'body', { value: new ReadableStream({ start: (out) => out.close() }) });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(res));
+    const out = await fetchWithTimeout('https://x/api', {}, 1000);
+    expect([out.status, out.headers.get('ETag')]).toEqual([status, 'tag']);
   });
 });

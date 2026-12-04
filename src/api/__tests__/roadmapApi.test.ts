@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { batchUpdate, forceReconnect, saveRoadmap, subscribeToRoadmap, updateProjectAtPath } from '../roadmapApi';
+import { batchUpdate, forceReconnect, saveRoadmap, subscribeToConnectionState, subscribeToRoadmap, updateProjectAtPath } from '../roadmapApi';
 
 // The proxy as the page sees it: `answer` is asked once per request, in order.
 
@@ -11,6 +11,12 @@ let shown: DocumentVisibilityState;
 
 const tree = (title: string) => ({ projects: { p1: { id: 'p1', title, owner: 'Ann', startDate: '2026-11-20', endDate: '2026-12-20', statusColor: '#888', milestones: {} } } });
 const board = (title: string) => new Response(JSON.stringify(tree(title)), { headers: { ETag: title } });
+// Chrome gives a 304 an empty body, where `new Response` would give it none.
+const unchanged = () => {
+  const res = new Response(null, { status: 304 });
+  Object.defineProperty(res, 'body', { value: new ReadableStream({ start: (out) => out.close() }) });
+  return res;
+};
 const blocked = () => Promise.resolve(new Response('<h1>Blocked</h1>', { headers: { 'Content-Type': 'text/html' } }));
 
 beforeEach(() => {
@@ -137,9 +143,21 @@ describe('the subscription', () => {
     expect(bodies).toHaveBeenCalledTimes(2);
   });
 
+  it('stays connected, polling every 5 s, while the board is unchanged', async () => {
+    answer = (n) => Promise.resolve(n === 1 ? board('Same') : unchanged());
+    const { titles, errors } = await subscribe();
+    const states: boolean[] = [];
+    await subscribeToConnectionState((up) => states.push(up));
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(errors).toEqual([]);
+    expect(states).toEqual([true]);
+    expect(sent.map((s) => s.etag)).toEqual([null, 'Same', 'Same', 'Same', 'Same']);
+    expect(titles).toEqual(['Same']);
+  });
+
   it('fetches a snapshot the caller turned away again, in full, until it is taken', async () => {
     let take = false;
-    answer = (n) => Promise.resolve(sent[n - 1].etag === 'Mate' ? new Response(null, { status: 304 }) : board('Mate'));
+    answer = (n) => Promise.resolve(sent[n - 1].etag === 'Mate' ? unchanged() : board('Mate'));
     const { titles } = await subscribe(() => take);
     await vi.advanceTimersByTimeAsync(5_000);
     expect(titles).toEqual(['Mate', 'Mate']);

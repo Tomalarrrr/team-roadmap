@@ -9,6 +9,8 @@ export class TimeoutError extends Error {
   }
 }
 
+const NO_BODY = new Set([101, 103, 204, 205, 304]);
+
 export async function fetchWithTimeout(
   input: string,
   init: RequestInit = {},
@@ -18,7 +20,9 @@ export async function fetchWithTimeout(
   let timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(input, { ...init, signal: controller.signal });
-    if (!res.body) return res;
+    // Chrome gives a 204 or 304 an empty body, and a Response with those
+    // statuses cannot be rebuilt with one.
+    if (!res.body || NO_BODY.has(res.status)) return res;
     // The body is read here because a connection can stall after the headers.
     // Each piece restarts the clock, so a large answer on a slow line still lands.
     const reader = res.body.getReader();
