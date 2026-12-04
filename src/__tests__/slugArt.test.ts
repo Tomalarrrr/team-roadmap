@@ -1,5 +1,5 @@
 import { afterEach, describe, it, expect, vi } from 'vitest';
-import { chamfer, drawJetpack, drawObject, drawProjectile, drawSlug, hash3, mineLit, paintTerrain, repaintArea, terrainPixels, valueNoise } from '../components/slugs/slugArt';
+import { chamfer, drawJetpack, drawObject, drawProjectile, drawSlug, hash3, landState, mineLit, paintTerrain, repaintArea, terrainPixels, valueNoise } from '../components/slugs/slugArt';
 import { THEME_IDS } from '../components/slugs/slugThemes';
 import { FIELD_W, buildTerrain, H, type ProjKind } from '../slugsGameLogic';
 
@@ -249,6 +249,80 @@ describe('terrainPixels at 2 canvas px per world px', () => {
   });
 });
 
+describe('terrainPixels at 4 canvas px per world px', () => {
+  const w = 60;
+  const h = 60;
+  const alpha = (px: Uint8ClampedArray, fx: number, fy: number) => px[(fy * w * 4 + fx) * 4 + 3];
+
+  it('paints a tile the same as that part of a bigger paint, in every theme', { timeout: 120000 }, () => {
+    const mask = buildTerrain(3);
+    for (const theme of THEME_IDS) {
+      const big = terrainPixels(mask, W, H, theme, 3, 640, 256, 896, 512, null, 4);
+      const tile = terrainPixels(mask, W, H, theme, 3, 704, 320, 768, 448, null, 4);
+      expect(tile.length).toBe(256 * 512 * 4);
+      let diff = 0;
+      let land = 0;
+      for (let y = 0; y < 512; y++) {
+        for (let x = 0; x < 256; x++) {
+          const p = (y * 256 + x) * 4;
+          const q = ((y + 256) * 1024 + x + 256) * 4;
+          if (tile[p + 3] > 0) land++;
+          if (tile[p] !== big[q] || tile[p + 1] !== big[q + 1] || tile[p + 2] !== big[q + 2] || tile[p + 3] !== big[q + 3]) diff++;
+        }
+      }
+      expect([theme, diff]).toEqual([theme, 0]);
+      expect(land, theme).toBeGreaterThan(10000);
+    }
+  });
+
+  it('keeps a straight side exactly where the mask has it', () => {
+    const m = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) for (let x = 30; x < w; x++) m[y * w + x] = 1;
+    const px = terrainPixels(m, w, h, 'canyon', 1, 0, 0, w, h, null, 4);
+    for (let fy = 40; fy < 200; fy += 9) {
+      expect(alpha(px, 119, fy)).toBe(0);
+      expect(alpha(px, 120, fy)).toBe(255);
+    }
+  });
+
+  it('draws a slanted edge in finer steps than at 2', () => {
+    const m = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (x + y * 0.5 > 40) m[y * w + x] = 1;
+    // Where the land starts along each canvas row, in world px: the widest jump from one row to the next.
+    const step = (k: 2 | 4) => {
+      const px = terrainPixels(m, w, h, 'canyon', 1, 0, 0, w, h, null, k);
+      const starts: number[] = [];
+      for (let fy = 10 * k; fy < 50 * k; fy++) {
+        let fx = 0;
+        while (px[(fy * w * k + fx) * 4 + 3] < 128) fx++;
+        starts.push(fx / k);
+      }
+      return Math.max(...starts.slice(1).map((v, i) => Math.abs(v - starts[i])));
+    };
+    expect(step(2)).toBe(0.5);
+    expect(step(4)).toBe(0.25);
+  });
+
+  it('keeps the grit on the grid it has at 2, so the ground is the same picture', () => {
+    const m = new Uint8Array(w * h).fill(1);
+    // Countryside soil is the grittiest: 85% of its px at 4 are the px at 2 under them, the rest the rounder
+    // pebbles and strata. With the grit on the finer grid it is 66%.
+    const two = terrainPixels(m, w, h, 'countryside', 1, 0, 0, w, h, null, 2);
+    const four = terrainPixels(m, w, h, 'countryside', 1, 0, 0, w, h, null, 4);
+    let same = 0;
+    let all = 0;
+    for (let fy = 80; fy < 160; fy++) {
+      for (let fx = 80; fx < 160; fx++) {
+        const p = (fy * w * 4 + fx) * 4;
+        const q = ((fy >> 1) * w * 2 + (fx >> 1)) * 4;
+        all++;
+        if (four[p] === two[q] && four[p + 1] === two[q + 1] && four[p + 2] === two[q + 2]) same++;
+      }
+    }
+    expect(same / all).toBeGreaterThan(0.8);
+  });
+});
+
 const jsdomImageData = globalThis.ImageData;
 
 describe('repaintArea', () => {
@@ -303,6 +377,41 @@ describe('repaintArea', () => {
       }
     }
     expect(drawn).toBe(0);
+  });
+
+  it('hands on the land as last painted: the cut inside the box, the burns round it', () => {
+    catchPuts();
+    const mask = buildTerrain(3);
+    const canvas = paintTerrain(mask, W, H, 'tropical', 3);
+    // toEqual on a map this size takes seconds: count what differs.
+    const differs = (a: Uint8Array, b: Uint8Array) => a.reduce((n, v, i) => n + (v === b[i] ? 0 : 1), 0);
+    expect(differs(landState(canvas).mask, mask)).toBe(0);
+    expect(landState(canvas).scorch.some((v) => v > 0)).toBe(false);
+    let cy = 0;
+    while (mask[cy * W + 800] === 0) cy++;
+    cy += 40;
+    const cut = mask.slice();
+    let dug = 0;
+    for (let y = cy - 20; y <= cy + 20; y++) {
+      for (let x = 780; x <= 820; x++) {
+        if (cut[y * W + x] !== 0) dug++;
+        cut[y * W + x] = 0;
+      }
+    }
+    expect(dug).toBeGreaterThan(1000);
+    const box = repaintArea(canvas, cut, W, H, 'tropical', 3, 780, cy - 20, 820, cy + 20)!;
+    const { mask: kept, scorch } = landState(canvas);
+    expect(differs(kept, cut)).toBe(0);
+    expect(differs(kept, mask)).toBe(dug);
+    // Land beside the hole is burnt hardest, and none of it outside the box painted.
+    expect(scorch[cy * W + 778]).toBeGreaterThan(150);
+    let outside = 0;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if ((x < box.x0 || x >= box.x1 || y < box.y0 || y >= box.y1) && scorch[y * W + x] > 0) outside++;
+    expect(outside).toBe(0);
+  });
+
+  it('has no land to hand on for a canvas it did not paint', () => {
+    expect(() => landState(document.createElement('canvas'))).toThrow('not made by paintTerrain');
   });
 
   it('returns null for a box off the map', () => {

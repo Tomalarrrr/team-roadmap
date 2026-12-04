@@ -14,6 +14,10 @@
 // squared step between neighbours: 237 filtered, 469 this way; 143 and 451 at 8).
 
 import * as Phaser from 'phaser';
+import { landState } from './slugArt';
+import { DETAIL_K, LandDetail } from './slugLandDetail';
+import type { Box, FromWorker, TilePicture } from './slugLandDetail';
+import type { ThemeId } from './slugThemes';
 
 interface Level {
   canvas: HTMLCanvasElement;
@@ -21,6 +25,22 @@ interface Level {
   img: Phaser.GameObjects.Image;
   /** Canvas px per world px. */
   density: number;
+}
+
+/**
+ * The worker that paints the finer tiles, started with the first land that wants it and kept for
+ * the page: null where there are no workers. It answers to whichever land asked.
+ */
+let painter: Worker | null | undefined;
+const asking = new Map<number, LandDetail>();
+let lands = 0;
+
+function tilePainter(): Worker | null {
+  if (painter === undefined) {
+    painter = typeof Worker === 'undefined' ? null : new Worker(new URL('./slugLandWorker.ts', import.meta.url), { type: 'module' });
+    if (painter) painter.onmessage = (e: MessageEvent<FromWorker>) => asking.get(e.data.land)?.receive(e.data);
+  }
+  return painter;
 }
 
 export class LandLayer {
@@ -35,18 +55,59 @@ export class LandLayer {
   /** World px painted since the last upload, or null. */
   private dirty: { x0: number; y0: number; x1: number; y1: number } | null = null;
   private scratch: HTMLCanvasElement | null = null;
+  /** The part in view painted finer, for a land that asked for it: see slugLandDetail.ts. */
+  private detail: LandDetail | null = null;
+  private detailId = 0;
+  private across = 0;
 
   /**
    * `canvas` is the land at `density` canvas px per world px; `place` adds an image to
-   * the world camera, `key` makes a fresh texture key.
+   * the world camera, `key` makes a fresh texture key. `finer`, the map the canvas was
+   * painted from, has the part in view painted at DETAIL_K as well.
    */
-  constructor(scene: Phaser.Scene, canvas: HTMLCanvasElement, density: number, place: (img: Phaser.GameObjects.Image) => Phaser.GameObjects.Image, key: () => string) {
+  constructor(
+    scene: Phaser.Scene, canvas: HTMLCanvasElement, density: number, place: (img: Phaser.GameObjects.Image) => Phaser.GameObjects.Image, key: () => string,
+    finer?: { w: number; h: number; theme: ThemeId; seed: number },
+  ) {
     this.scene = scene;
     this.place = place;
     this.key = key;
     // The sampling is written with screen-space derivatives, which Phaser's shader asks for without checking.
     this.crisp = scene.renderer instanceof Phaser.Renderer.WebGL.WebGLRenderer && scene.renderer.standardDerivativesExtension !== null;
     this.add(canvas, density);
+    const worker = finer && this.crisp && density < DETAIL_K ? tilePainter() : null;
+    if (finer && worker) {
+      const id = ++lands;
+      // Copies: the worker keeps its own, and the ones here go on being painted from.
+      const { mask, scorch } = landState(canvas);
+      const sent = { mask: mask.slice(), scorch: scorch.slice() };
+      worker.postMessage({ t: 'land', land: id, ...sent, ...finer }, [sent.mask.buffer, sent.scorch.buffer]);
+      this.detail = new LandDetail((m) => worker.postMessage(m), id, finer.w, finer.h, (pixels, box) => this.tile(pixels, box));
+      this.detailId = id;
+      this.across = finer.w;
+      asking.set(id, this.detail);
+    }
+  }
+
+  /** A tile's px as a picture in the world, hidden until its view is all painted. */
+  private tile(pixels: Uint8ClampedArray<ArrayBuffer>, box: Box): TilePicture {
+    const canvas = document.createElement('canvas');
+    canvas.width = (box.x1 - box.x0) * DETAIL_K;
+    canvas.height = (box.y1 - box.y0) * DETAIL_K;
+    canvas.getContext('2d')!.putImageData(new ImageData(pixels, canvas.width, canvas.height), 0, 0);
+    const tex = this.scene.textures.addCanvas(this.key(), canvas)!;
+    // Phaser repeats a texture whose sides are powers of two, as a whole tile's are: its edge px
+    // would be blended with the far edge's, a line of the wrong colour where two tiles meet.
+    const { gl } = this.scene.renderer as Phaser.Renderer.WebGL.WebGLRenderer;
+    tex.setWrap(gl.CLAMP_TO_EDGE, gl.CLAMP_TO_EDGE);
+    const img = this.place(this.scene.add.image(box.x0, box.y0, tex).setOrigin(0, 0).setDepth(10).setScale(1 / DETAIL_K).setVisible(false));
+    return {
+      show: (on) => img.setVisible(on),
+      drop: () => {
+        img.destroy();
+        this.scene.textures.remove(tex);
+      },
+    };
   }
 
   /** The full-size canvas: repaintArea and dugColours work on it. */
@@ -58,6 +119,18 @@ export class LandLayer {
   painted(box: { x0: number; y0: number; x1: number; y1: number }) {
     const d = this.dirty;
     this.dirty = d ? { x0: Math.min(d.x0, box.x0), y0: Math.min(d.y0, box.y0), x1: Math.max(d.x1, box.x1), y1: Math.max(d.y1, box.y1) } : { ...box };
+    if (!this.detail) return;
+    // The worker's copy of the mask and burns first, so a tile asked for after this is painted from them.
+    const { mask, scorch } = landState(this.canvas);
+    const wide = box.x1 - box.x0;
+    const cut = { mask: new Uint8Array(wide * (box.y1 - box.y0)), scorch: new Uint8Array(wide * (box.y1 - box.y0)) };
+    for (let y = box.y0; y < box.y1; y++) {
+      const from = y * this.across + box.x0;
+      cut.mask.set(mask.subarray(from, from + wide), (y - box.y0) * wide);
+      cut.scorch.set(scorch.subarray(from, from + wide), (y - box.y0) * wide);
+    }
+    painter!.postMessage({ t: 'patch', land: this.detailId, ...box, ...cut }, [cut.mask.buffer, cut.scorch.buffer]);
+    this.detail.painted(box);
   }
 
   /**
@@ -93,26 +166,39 @@ export class LandLayer {
     }
   }
 
-  /** Show the copy that suits `zoom` (device px per world px): the smallest not enlarged. */
-  show(zoom: number) {
+  /**
+   * Show the copy that suits `zoom` (device px per world px): the smallest not enlarged. Enlarged by half or
+   * more, with `view` (the world px on screen) given, the finer tiles are drawn in its place once they cover the view.
+   */
+  show(zoom: number, view?: Box) {
     while (this.levels[this.levels.length - 1].density > zoom * 2 && this.levels[this.levels.length - 1].canvas.width > 64) this.addHalf();
     let pick = 0;
     while (pick + 1 < this.levels.length && this.levels[pick + 1].density >= zoom) pick++;
     // Only while enlarged: shrunk, the same sampling reads between px and is the softer of the two (540 against 619
     // on the measure above at 1.33, 878 against 961 at 1.7). At one px a px the two agree, so nothing jumps.
     if (this.crisp) this.levels[pick].tex.setSmoothPixelArt(this.levels[pick].density < zoom);
-    if (pick === this.shown) return;
-    this.levels[this.shown].img.setVisible(false);
-    this.shown = pick;
-    this.levels[pick].img.setVisible(this.visible);
+    const finer = this.detail !== null && view !== undefined && this.visible && zoom >= this.levels[0].density * 1.5;
+    // Both at once would show: the land at 2 has a stepped edge, and it lies outside the finer one's in places.
+    const covered = finer && this.detail!.show(view);
+    if (!covered) this.detail?.hide();
+    if (pick !== this.shown) {
+      this.levels[this.shown].img.setVisible(false);
+      this.shown = pick;
+    }
+    this.levels[pick].img.setVisible(this.visible && !covered);
   }
 
   setVisible(on: boolean) {
     this.visible = on;
     this.levels[this.shown].img.setVisible(on);
+    if (!on) this.detail?.hide();
   }
 
   destroy() {
+    if (this.detail) {
+      this.detail.destroy();
+      asking.delete(this.detailId);
+    }
     for (const level of this.levels) {
       level.img.destroy();
       this.scene.textures.remove(level.tex);

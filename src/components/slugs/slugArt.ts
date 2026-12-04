@@ -510,7 +510,7 @@ export function terrainPixels(
   x1: number,
   y1: number,
   scorch: Uint8Array | null,
-  k: 1 | 2 = 1,
+  k: 1 | 2 | 4 = 1,
 ): Uint8ClampedArray<ArrayBuffer> {
   const th = THEMES[theme];
   const pal = paletteOf(theme);
@@ -533,7 +533,7 @@ export function terrainPixels(
   const ox = (x0 - ex0) * k;
   const oy = (y0 - ey0) * k;
   const m = new Uint8Array(fw * fh);
-  const field = k === 2 ? outlineField(mask, w, h, ex0, ey0, ew, eh) : null;
+  const field = k > 1 ? outlineField(mask, w, h, ex0, ey0, ew, eh) : null;
   if (field === null) {
     for (let fy = 0; fy < fh; fy++) m.set(mask.subarray((ey0 + fy) * w + ex0, (ey0 + fy) * w + ex1), fy * fw);
   } else {
@@ -547,28 +547,34 @@ export function terrainPixels(
         const x = ex0 + i;
         const own = mask[y * w + x];
         const whole = field[(j + 1) * (ew + 2) + i + 1];
-        const at = 2 * j * fw + 2 * i;
+        const at = k * j * fw + k * i;
         // All land or all air for a px round: no edge near enough to move.
         if (whole === 0 || whole === 1) {
-          m[at] = m[at + 1] = m[at + fw] = m[at + fw + 1] = own;
+          for (let b = 0; b < k; b++) m.fill(own, at + b * fw, at + b * fw + k);
           continue;
         }
         const thin = own !== 0 && ((air(x, y - 1) && air(x, y + 1)) || (air(x - 1, y) && air(x + 1, y)));
-        for (let q = 0; q < 4; q++) {
-          const fx = 2 * i + (q & 1);
-          const fy = 2 * j + (q >> 1);
-          let v = thin ? own : 0;
-          if (fineField(field, ew, fx, fy) >= 0.5) {
-            const nx = Math.min(w - 1, Math.max(0, q & 1 ? x + 1 : x - 1));
-            const ny = Math.min(h - 1, Math.max(0, q >> 1 ? y + 1 : y - 1));
-            v = own || mask[y * w + nx] || mask[ny * w + x] || mask[ny * w + nx];
+        const half = k >> 1;
+        for (let b = 0; b < k; b++) {
+          const ny = Math.min(h - 1, Math.max(0, b >= half ? y + 1 : y - 1));
+          for (let a = 0; a < k; a++) {
+            const fx = k * i + a;
+            const fy = k * j + b;
+            let v = thin ? own : 0;
+            if (fineField(field, ew, fx, fy, k) >= 0.5) {
+              const nx = Math.min(w - 1, Math.max(0, a >= half ? x + 1 : x - 1));
+              v = own || mask[y * w + nx] || mask[ny * w + x] || mask[ny * w + nx];
+            }
+            m[fy * fw + fx] = v;
           }
-          m[fy * fw + fx] = v;
         }
       }
     }
   }
   /** The world px under fine px (fx, fy) of the grid, for its burn. */
+  // The grit, specks and tips are drawn on the half px grid at any k of 2 or more, so the land
+  // painted at 4 is the land painted at 2 with its shapes and outline drawn finer, not a different land.
+  const fine = k === 4 ? 1 : 0;
   const worldOf = (fx: number, fy: number) => (ey0 + Math.floor(fy / k)) * w + ex0 + Math.floor(fx / k);
 
   // Edge distance in thirds of a fine px over the whole fine grid, ringed with air.
@@ -675,8 +681,8 @@ export function terrainPixels(
       }
     }
     if (pal.hang) {
-      const kk = hash3(X >> 1, 7, seed);
-      if (kk % 100 < 20) hangCol[c] = (2 + ((kk >>> 8) % (th.hangLength - 1))) * k - (X & 1) * 2;
+      const kk = hash3(X >> (1 + fine), 7, seed);
+      if (kk % 100 < 20) hangCol[c] = (2 + ((kk >>> 8) % (th.hangLength - 1))) * k - ((X >> fine) & 1) * (2 << fine);
     }
     strataCol[c] = valueNoise(x, 0, 25, s2) * 0.8;
   }
@@ -760,7 +766,7 @@ export function terrainPixels(
         if (pal.hang && ka <= hangCol[c]) {
           const above = f - ka * fw;
           if (!(scorch && scorch[worldOf(ox + c, oy + r - ka)] > 0) && m[above] !== 2 && m[above] !== WOOD) {
-            const col = ka === hangCol[c] ? pal.outline : pal.hang;
+            const col = hangCol[c] - ka < 1 << fine ? pal.outline : pal.hang;
             out[o] = col[0];
             out[o + 1] = col[1];
             out[o + 2] = col[2];
@@ -787,7 +793,7 @@ export function terrainPixels(
       let grn: number;
       let blu: number;
       if (v0 === 2) {
-        const col = uf <= 2 * k ? STEEL.light : dn <= 2 ? STEEL.dark : (X + Y) % (11 * k) === 0 ? STEEL.dark : STEEL.body;
+        const col = uf <= 2 * k ? STEEL.light : dn <= 2 ? STEEL.dark : ((X >> fine) + (Y >> fine)) % (11 * (k >> fine)) === 0 ? STEEL.dark : STEEL.body;
         out[o] = col[0];
         out[o + 1] = col[1];
         out[o + 2] = col[2];
@@ -810,7 +816,7 @@ export function terrainPixels(
       const sunny = face > 0 ? Math.min(1, face) : 0;
       let shadow = 0;
       if (crust) {
-        let col = uf <= 3 * k ? pal.crustLight : uf === crustCol[c] ? pal.crustDark : pal.crust;
+        let col = uf <= 3 * k ? pal.crustLight : crustCol[c] - uf < 1 << fine ? pal.crustDark : pal.crust;
         if (pal.flecks.length > 0) {
           // Rods two px long, lying either way, each row's grid shifted so they never line up.
           const fh = hash3(Math.floor((x + (yi & 1)) / 2), yi, s3 + 17);
@@ -837,7 +843,7 @@ export function terrainPixels(
               band = Math.floor(lay);
               bandTone = (hash3(band, 1, s3) % 3) * 0.17;
             }
-            const n = bandTone + nB[c] * 0.5 + nC[c] * 0.16 + ((hash3(X, Y, s3) & 63) / 63 - 0.5) * 0.1;
+            const n = bandTone + nB[c] * 0.5 + nC[c] * 0.16 + ((hash3(X >> fine, Y >> fine, s3) & 63) / 63 - 0.5) * 0.1;
             col = n < 0.4 ? pal.soil[0] : n < 0.6 ? pal.soil[1] : pal.soil[2];
             // A short ramp at each tone boundary, so the blotches read as soil rather than camouflage.
             const edge = n < 0.5 ? n - 0.4 : n - 0.6;
@@ -977,7 +983,7 @@ export function terrainPixels(
           case 'pocked': {
             // Dust pocked with craters, big and small. The wall nearest the sun lies in its own
             // shade and the far wall catches the light, inside a raised lip.
-            const n = nA[c] * 0.65 + nB[c] * 0.35 + ((hash3(X, Y, s3) & 63) / 63 - 0.5) * 0.08;
+            const n = nA[c] * 0.65 + nB[c] * 0.35 + ((hash3(X >> fine, Y >> fine, s3) & 63) / 63 - 0.5) * 0.08;
             col = pal.soil[1];
             mixTo = n < 0.5 ? pal.soil[0] : pal.soil[2];
             mix = Math.min(0.9, Math.abs(n - 0.5) * 2.6);
@@ -1255,9 +1261,9 @@ export function terrainPixels(
           grn += (mixTo[1] - grn) * mix;
           blu += (mixTo[2] - blu) * mix;
         }
-        if (X >> 1 !== speckX) {
-          speckX = X >> 1;
-          speck = th.pattern !== 'plates' && hash3(speckX, Y, s2) % 1000 < 7;
+        if (X >> (1 + fine) !== speckX) {
+          speckX = X >> (1 + fine);
+          speck = th.pattern !== 'plates' && hash3(speckX, Y >> fine, s2) % 1000 < 7;
         }
         if (speck) {
           red = pal.speck[0];
@@ -1313,7 +1319,7 @@ export function terrainPixels(
       if (burn > 1) {
         // Solid char nearest the cut, then breaking up into flecks: a smooth fade read as
         // ordinary edge shading, and the crater as a clean bite rather than a blast.
-        const s = burn > 150 ? 0.92 : (hash3(X, Y, s1 + 505) & 255) < burn ? 0.8 : (burn / 255) * 0.3;
+        const s = burn > 150 ? 0.92 : (hash3(X >> fine, Y >> fine, s1 + 505) & 255) < burn ? 0.8 : (burn / 255) * 0.3;
         red += (pal.scorch[0] - red) * s;
         grn += (pal.scorch[1] - grn) * s;
         blu += (pal.scorch[2] - blu) * s;
@@ -1325,7 +1331,7 @@ export function terrainPixels(
   }
 
   if (th.blades > 0) grass(out, m, fw, fh, ox, oy, rw, rh, X0, k, th.blades, pal, seed, scorch, worldOf);
-  if (field !== null) smoothEdge(out, m, field, ew, fw, ox, oy, rw, rh, pal);
+  if (field !== null) smoothEdge(out, m, field, ew, fw, ox, oy, rw, rh, pal, k);
   return out;
 }
 
@@ -1355,8 +1361,11 @@ function grass(
 ): void {
   const s3 = seed + 303;
   const most = blades * k + k;
-  const c0 = Math.max(0, ox - LEAN);
-  const c1 = Math.min(fw, ox + rw + LEAN);
+  const fine = k === 4 ? 1 : 0;
+  // At 4 a tile must match its neighbours to the px, so every column whose blade can reach in is read.
+  const reach = fine ? Math.ceil(0.55 * most) + 1 : LEAN;
+  const c0 = Math.max(0, ox - reach);
+  const c1 = Math.min(fw, ox + rw + reach);
   // Each fine column's blade, worked out once; then the grid is walked row by row, in memory order.
   const lenOf = new Uint8Array(c1 - c0);
   const leanOf = new Float32Array(c1 - c0);
@@ -1370,9 +1379,9 @@ function grass(
     const along = (x - mid) / (TUFT * 0.5);
     // Long where the tuft is full, stubble between tufts; a hair of variation per fine column.
     const full = Math.max(0, 1 - along * along) * (0.55 + frac(t, 8) * 0.6);
-    lenOf[fx - c0] = Math.max(0, Math.min(most, Math.round((0.6 + full) * blades * k * 0.8) + (hash3(X, 1, seed) & 1)));
+    lenOf[fx - c0] = Math.max(0, Math.min(most, Math.round((0.6 + full) * blades * k * 0.8) + ((hash3(X >> fine, 1, seed) & 1) << fine)));
     leanOf[fx - c0] = Math.max(-1, Math.min(1, along)) * 0.55;
-    shadeOf.push(hash3(X, 1, s3) % 4 === 0 ? pal.crustDark : pal.crust);
+    shadeOf.push(hash3(X >> fine, 1, s3) % 4 === 0 ? pal.crustDark : pal.crust);
   }
   for (let fy = Math.max(1, oy); fy < Math.min(fh, oy + rh + most + 1); fy++) {
     for (let fx = c0; fx < c1; fx++) {
@@ -1389,7 +1398,7 @@ function grass(
         if (tx < 0 || tx >= rw || ty < 0 || ty >= rh) continue;
         if (m[(ty + oy) * fw + tx + ox] !== 0) break;
         const o = (ty * rw + tx) * 4;
-        const col = kk === len ? pal.crustLight : shade;
+        const col = len - kk < 1 << fine ? pal.crustLight : shade;
         out[o] = col[0];
         out[o + 1] = col[1];
         out[o + 2] = col[2];
@@ -1429,15 +1438,21 @@ function outlineField(mask: Uint8Array, w: number, h: number, ex0: number, ey0: 
 }
 
 /**
- * The field at fine px (fx, fy) of the grid at 2 canvas px per world px: the bilinear
- * blend of the four world px round its centre, a quarter px from its own.
+ * The field at fine px (fx, fy) of the grid at k canvas px per world px: the bilinear
+ * blend of the four world px round its centre, which at k = 2 is a quarter px from its own.
  */
-function fineField(field: Float32Array, ew: number, fx: number, fy: number): number {
+function fineField(field: Float32Array, ew: number, fx: number, fy: number, k: number): number {
   const bw = ew + 2;
-  const at = ((fy >> 1) + 1) * bw + (fx >> 1) + 1;
-  const sx = fx & 1 ? 1 : -1;
-  const sy = fy & 1 ? bw : -bw;
-  return (field[at] * 0.75 + field[at + sy] * 0.25) * 0.75 + (field[at + sx] * 0.75 + field[at + sx + sy] * 0.25) * 0.25;
+  const wx = Math.floor(fx / k);
+  const wy = Math.floor(fy / k);
+  const at = (wy + 1) * bw + wx + 1;
+  const u = (fx - wx * k + 0.5) / k - 0.5;
+  const v = (fy - wy * k + 0.5) / k - 0.5;
+  const sx = u < 0 ? -1 : 1;
+  const sy = v < 0 ? -bw : bw;
+  const pu = Math.abs(u);
+  const pv = Math.abs(v);
+  return (field[at] * (1 - pv) + field[at + sy] * pv) * (1 - pu) + (field[at + sx] * (1 - pv) + field[at + sx + sy] * pv) * pu;
 }
 
 /**
@@ -1447,25 +1462,31 @@ function fineField(field: Float32Array, ew: number, fx: number, fy: number): num
  * colour at their cover. Px a canvas px and a half or more from the line are left alone, so
  * it costs the edge, not the area.
  */
-function smoothEdge(out: Uint8ClampedArray, m: Uint8Array, field: Float32Array, ew: number, fw: number, ox: number, oy: number, rw: number, rh: number, pal: Palette): void {
+function smoothEdge(out: Uint8ClampedArray, m: Uint8Array, field: Float32Array, ew: number, fw: number, ox: number, oy: number, rw: number, rh: number, pal: Palette, k: number): void {
   // Three rows of the field at fine px, one px wider each side, rolled down the region;
   // each is blended down from two world rows first, the same sums fineField makes.
   const sw = rw + 2;
   const rows = [new Float32Array(sw), new Float32Array(sw), new Float32Array(sw)];
   const bw = ew + 2;
-  const wx0 = (ox - 1) >> 1;
-  const across = new Float64Array(((ox + rw) >> 1) - wx0 + 3);
+  const wx0 = Math.floor((ox - 1) / k);
+  const across = new Float64Array(Math.floor((ox + rw) / k) - wx0 + 3);
   const fill = (row: Float32Array, fy: number) => {
-    const at = ((fy >> 1) + 1) * bw + 1;
-    const sy = fy & 1 ? bw : -bw;
+    const wy = Math.floor(fy / k);
+    const at = (wy + 1) * bw + 1;
+    const v = (fy - wy * k + 0.5) / k - 0.5;
+    const sy = v < 0 ? -bw : bw;
+    const pv = Math.abs(v);
     for (let i = 0; i < across.length; i++) {
       const x = at + wx0 - 1 + i;
-      across[i] = field[x] * 0.75 + field[x + sy] * 0.25;
+      across[i] = field[x] * (1 - pv) + field[x + sy] * pv;
     }
     for (let i = 0; i < sw; i++) {
       const fx = ox - 1 + i;
-      const j = (fx >> 1) - wx0 + 1;
-      row[i] = across[j] * 0.75 + across[fx & 1 ? j + 1 : j - 1] * 0.25;
+      const wx = Math.floor(fx / k);
+      const j = wx - wx0 + 1;
+      const u = (fx - wx * k + 0.5) / k - 0.5;
+      const pu = Math.abs(u);
+      row[i] = across[j] * (1 - pu) + across[u < 0 ? j - 1 : j + 1] * pu;
     }
   };
   fill(rows[1], oy - 1);
@@ -1519,6 +1540,13 @@ interface LandMemory {
 }
 
 const land = new WeakMap<HTMLCanvasElement, LandMemory>();
+
+/** The mask and burns a land canvas was last painted from, as they stand: slugLand.ts hands them to the finer paint. */
+export function landState(canvas: HTMLCanvasElement): { mask: Uint8Array; scorch: Uint8Array } {
+  const mem = land.get(canvas);
+  if (!mem) throw new Error('landState: this canvas was not made by paintTerrain');
+  return { mask: mem.prev, scorch: mem.scorch };
+}
 
 /**
  * Paint the whole battlefield at k canvas px per world px. The returned canvas

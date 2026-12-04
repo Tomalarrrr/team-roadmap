@@ -401,7 +401,9 @@ class SlugsScene extends Phaser.Scene {
     const canvas = paintTerrain(state.terrain, this.W, H, this.hooks.theme, state.seed, before, k);
     this.land?.destroy();
     this.terrainSeed = state.seed;
-    this.land = new LandLayer(this, canvas, k, (img) => this.world(img), () => this.key('terrain'));
+    // Not for a land painted at 1: that is a machine short of speed or of texture size.
+    const finer = k === LAND_RES ? { w: this.W, h: H, theme: this.hooks.theme, seed: state.seed } : undefined;
+    this.land = new LandLayer(this, canvas, k, (img) => this.world(img), () => this.key('terrain'), finer);
     this.terrainRef = state.terrain;
   }
 
@@ -771,7 +773,10 @@ class SlugsScene extends Phaser.Scene {
     this.handleEvents(s.events, time);
     this.watchPace(time, delta);
     this.moveCamera(time, delta);
-    this.land.show(this.zoom);
+    const halfW = this.scale.width / this.zoom / 2;
+    const halfH = this.scale.height / this.zoom / 2;
+    // The finer ground is a second paint of what is in view, which the lean tier is there to spare.
+    this.land.show(this.zoom, this.lean ? undefined : { x0: this.cx - halfW, y0: this.cy - halfH, x1: this.cx + halfW, y1: this.cy + halfH });
     // Before the effects, so trails are laid where the shell is drawn rather than a tick ahead of it.
     this.glideProjectiles(time);
     this.fx.update(s, time, delta);
