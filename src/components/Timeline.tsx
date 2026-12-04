@@ -37,13 +37,11 @@ import {
 } from '../utils/dateUtils';
 import { differenceInDays as dateFnsDiff, addMonths, startOfMonth, format } from 'date-fns';
 import {
-  CAPACITY,
   availabilityLabel,
   capacityOfMember,
-  UNIT_HEIGHT,
-  SLOT_PITCH,
   heightForSize,
   isCapacityExempt,
+  packPills,
   slotsFor,
   DEFAULT_SIZE,
 } from '../utils/capacity';
@@ -56,62 +54,6 @@ import { useKeyboardNavigation } from '../hooks/useKeyboardNavigation';
 import styles from './Timeline.module.css';
 
 
-
-// Assign every project a vertical SLOT OFFSET (in slot units) so the lane reads
-// as a shared capacity grid: a Small occupies 1 slot row, a Medium 2, a Large 3,
-// a Full Time all 4. Projects are packed in 2D — a pill claims `slots` consecutive
-// rows for its date range — so a tall project tucks into the SAME rows that short
-// projects use at a non-overlapping time (top-aligned, side by side) instead of
-// being shoved onto its own row below them.
-//
-// The returned number is the project's top slot offset; `top` pixels are then
-// LANE_PADDING + offset * SLOT_PITCH (see getStackTopOffset). Offsets can exceed
-// the 4-slot capacity when a member is over-allocated — the lane simply grows.
-function calculateProjectStacks(projects: Project[]): Map<string, number> {
-  const stacks = new Map<string, number>();
-  if (!projects || projects.length === 0) return stacks;
-
-  // Sort by start date, then end date, so earlier/shorter work settles first.
-  const sorted = [...projects].sort((a, b) => {
-    const startDiff = new Date(a.startDate).getTime() - new Date(b.startDate).getTime();
-    if (startDiff !== 0) return startDiff;
-    return new Date(a.endDate).getTime() - new Date(b.endDate).getTime();
-  });
-
-  // Already-placed pills, each holding the slot rows [slot, slot + slots).
-  const placed: { start: number; end: number; slot: number; slots: number }[] = [];
-
-  sorted.forEach((project) => {
-    const start = new Date(project.startDate).getTime();
-    const end = new Date(project.endDate).getTime();
-    const slots = slotsFor(project.size ?? DEFAULT_SIZE);
-
-    // Rows blocked by pills that overlap this one in time (inclusive: a pill that
-    // ends the same day another starts still counts as occupying the row).
-    const blocked = new Set<number>();
-    for (const q of placed) {
-      if (q.start <= end && start <= q.end) {
-        for (let s = q.slot; s < q.slot + q.slots; s++) blocked.add(s);
-      }
-    }
-
-    // Lowest offset where this pill's `slots` consecutive rows are all free.
-    let offset = 0;
-    while (true) {
-      let fits = true;
-      for (let s = offset; s < offset + slots; s++) {
-        if (blocked.has(s)) { fits = false; break; }
-      }
-      if (fits) break;
-      offset++;
-    }
-
-    placed.push({ start, end, slot: offset, slots });
-    stacks.set(project.id, offset);
-  });
-
-  return stacks;
-}
 
 interface TimelineProps {
   projects: Project[];
@@ -185,17 +127,37 @@ const ZOOM_DAY_WIDTHS: Record<ZoomLevel, number> = {
 
 const DEFAULT_DAY_WIDTH = 3; // Default to month view
 
-const LANE_PADDING = 16; // Padding top and bottom of lane
-const LANE_BOTTOM_BUFFER = 8; // Extra buffer at bottom to prevent spillover
+const LANE_PADDING = 8; // Padding top and bottom of lane
 const MIN_LANE_HEIGHT = 110; // Minimum to fit sidebar content (name + title + add button)
 const COLLAPSED_LANE_HEIGHT = 40; // Height for collapsed lanes
 // Height for a lane a filter has emptied. Matches the collapsed height so a
 // filtered board reads as a consistent stack of slim strips.
 const EMPTY_LANE_HEIGHT = 40;
-// Period-marker label chips sit in the top 22px of the board. A lane already
-// leaves LANE_PADDING above its first pill, so starting the first lane this much
-// lower is enough for its top pill to clear them.
-const MARKER_LABEL_CLEARANCE = 14;
+// Rows of period-marker labels in the header band.
+const MARKER_ROW_HEIGHT = 20;
+
+// Rendered width of one line of text, for layout that has to fit a label. Null
+// where there is no canvas (jsdom), and callers then keep their default sizes.
+let measureCtx: CanvasRenderingContext2D | null | undefined;
+function textWidth(text: string, weight: number, sizePx: number): number | null {
+  if (measureCtx === undefined) measureCtx = document.createElement('canvas').getContext('2d');
+  if (!measureCtx) return null;
+  measureCtx.font = `${weight} ${sizePx}px ${getComputedStyle(document.documentElement).getPropertyValue('--font-sans')}`;
+  return measureCtx.measureText(text).width;
+}
+
+// A period label at .label's size (10.5px medium) plus its 6px side padding.
+function markerLabelWidth(label: string): number {
+  return Math.ceil(textWidth(label, 500, 10.5) ?? 0) + 14;
+}
+
+// In the rail view the name is rotated, so the lane must be at least as tall as
+// the name is long: .railName is 11.9px semibold with 0.01em tracking, inside
+// 12px of padding top and bottom, plus 8px to breathe.
+function railNameHeight(name: string): number {
+  const width = textWidth(name, 600, 11.9);
+  return width === null ? MIN_LANE_HEIGHT : Math.ceil(width + name.length * 0.119) + 32;
+}
 
 // Stable empty defaults to avoid creating new references on each render
 const EMPTY_SET = new Set<string>();
@@ -865,7 +827,7 @@ export const Timeline = forwardRef<TimelineRef, TimelineProps>(function Timeline
     // Calculate stacks for each owner
     teamMembers.forEach(m => {
       const ownerProjects = grouped[m.name] || [];
-      stacksByOwner[m.name] = calculateProjectStacks(ownerProjects);
+      stacksByOwner[m.name] = packPills(ownerProjects);
     });
 
     return { projectsByOwner: grouped, projectStacksByOwner: stacksByOwner };
@@ -906,11 +868,6 @@ export const Timeline = forwardRef<TimelineRef, TimelineProps>(function Timeline
     return stacks;
   }, [teamMembers, projectStacksByOwner]);
 
-  // Calculate lane heights from where each pill sits on the slot grid. A pill's
-  // bottom is its slot top (offset * SLOT_PITCH) plus its own height, so the stack
-  // is as tall as the lowest pill bottom — floored at the full 4-slot capacity
-  // frame so light lanes still reserve it, and growing past it when a member is
-  // over-allocated so every stacked pill stays visible.
   // Lanes a filter has emptied. Only populated while `slimEmptyLanes` is on, so
   // an unfiltered board keeps its full-height empty state.
   const emptyLaneIds = useMemo(() => {
@@ -922,12 +879,10 @@ export const Timeline = forwardRef<TimelineRef, TimelineProps>(function Timeline
     return ids;
   }, [slimEmptyLanes, displayedTeamMembers, projectsByOwner]);
 
+  // Lane heights: as tall as the lowest pill's bottom, and in the rail view at
+  // least as tall as the rotated name.
   const laneHeights = useMemo(() => {
     const heights: number[] = [];
-    // The 4-slot frame: four stacked Smalls (3 gaps between them). This equals
-    // heightForSize('full-time') by construction — a full-capacity pill fills it
-    // exactly — but is kept as its own expression to stay independent of size.
-    const capacityFrame = (CAPACITY - 1) * SLOT_PITCH + UNIT_HEIGHT;
 
     displayedTeamMembers.forEach(member => {
       // Use collapsed height for collapsed lanes
@@ -948,17 +903,16 @@ export const Timeline = forwardRef<TimelineRef, TimelineProps>(function Timeline
 
       const maxBottom = ownerProjects.reduce((max, p) => {
         const offset = stacks?.get(p.id) ?? 0;
-        const bottom = offset * SLOT_PITCH + heightForSize(p.size ?? DEFAULT_SIZE);
+        const bottom = offset + heightForSize(p.size ?? DEFAULT_SIZE);
         return Math.max(max, bottom);
       }, 0);
 
-      const stackPx = Math.max(maxBottom, capacityFrame);
-      const height = Math.max(MIN_LANE_HEIGHT, stackPx + LANE_PADDING * 2 + LANE_BOTTOM_BUFFER);
-      heights.push(height);
+      const minHeight = sidebarCollapsed ? railNameHeight(member.name) : MIN_LANE_HEIGHT;
+      heights.push(Math.max(minHeight, maxBottom + LANE_PADDING * 2));
     });
 
     return heights;
-  }, [displayedTeamMembers, projectsByOwner, projectStacksByOwner, collapsedLanes, emptyLaneIds]);
+  }, [displayedTeamMembers, projectsByOwner, projectStacksByOwner, collapsedLanes, emptyLaneIds, sidebarCollapsed]);
 
   // Over-allocation markers per owner. Capacity is no longer a hard limit — a
   // member can be pushed past their slots — so wherever their concurrent load
@@ -1014,19 +968,37 @@ export const Timeline = forwardRef<TimelineRef, TimelineProps>(function Timeline
     return byMember;
   }, [displayedTeamMembers, boundsProjects, recoveryDays]);
 
-  // Boards with no labelled marker give up no height.
-  const markerLabelClearance = periodMarkers.some(m => m.label) ? MARKER_LABEL_CLEARANCE : 0;
+  // Period labels stack into rows wherever they would touch: a label takes the
+  // wider of its period and its own name, so a short period's name is never cut.
+  const markerRows = useMemo(() => {
+    const rowEnds: number[] = [];
+    const rowOf = new Map<string, number>();
+    periodMarkers
+      .filter(m => m.label)
+      .map(m => {
+        const { left, width } = getBarDimensions(m.startDate, m.endDate, timelineStart, dayWidth);
+        return { m, left, right: left + Math.max(width, markerLabelWidth(m.label as string)) };
+      })
+      .sort((a, b) => a.left - b.left)
+      .forEach(({ m, left, right }) => {
+        let row = rowEnds.findIndex(end => end + 4 <= left);
+        if (row === -1) { row = rowEnds.length; rowEnds.push(right); } else rowEnds[row] = right;
+        rowOf.set(m.id, row);
+      });
+    return { rowOf, count: rowEnds.length };
+  }, [periodMarkers, timelineStart, dayWidth]);
+  const markerBandHeight = markerRows.count ? markerRows.count * MARKER_ROW_HEIGHT + 4 : 0;
 
   // Calculate cumulative lane positions
   const lanePositions = useMemo(() => {
     const positions: number[] = [];
-    let cumulative = markerLabelClearance;
+    let cumulative = 0;
     laneHeights.forEach(height => {
       positions.push(cumulative);
       cumulative += height;
     });
     return positions;
-  }, [laneHeights, markerLabelClearance]);
+  }, [laneHeights]);
 
   // Create owner-to-lane-index mapping for dependency rendering
   const ownerToLaneIndex = useMemo(() => {
@@ -1037,10 +1009,9 @@ export const Timeline = forwardRef<TimelineRef, TimelineProps>(function Timeline
     return map;
   }, [displayedTeamMembers]);
 
-  // Top (px, within the lane) of a pill at a given slot offset: lane padding plus
-  // one SLOT_PITCH per slot row above it.
-  const getStackTopOffset = useCallback((slotOffset: number): number => {
-    return LANE_PADDING + slotOffset * SLOT_PITCH;
+  // Top (px, within the lane) of a pill at a given offset.
+  const getStackTopOffset = useCallback((offset: number): number => {
+    return LANE_PADDING + offset;
   }, []);
 
   // Store lane positions in ref for dependency calculation
@@ -1102,7 +1073,11 @@ export const Timeline = forwardRef<TimelineRef, TimelineProps>(function Timeline
 
   return (
     <DependencyCreationProvider onAddDependency={onAddDependency}>
-    <div id="timeline-container" className={`${styles.container} ${isFullscreen ? styles.fullscreen : ''}`}>
+    <div
+      id="timeline-container"
+      className={`${styles.container} ${isFullscreen ? styles.fullscreen : ''}`}
+      style={{ '--timeline-header-height': `calc(var(--timeline-band-height) + var(--timeline-month-height) + ${markerBandHeight}px)` } as React.CSSProperties}
+    >
       {/* Fixed left sidebar with team members - hidden in fullscreen */}
       {!isFullscreen && (
       <div ref={sidebarRef} className={`${styles.sidebar} ${sidebarCollapsed ? styles.sidebarCollapsed : ''}`}>
@@ -1154,7 +1129,6 @@ export const Timeline = forwardRef<TimelineRef, TimelineProps>(function Timeline
             </div>
           ) : (
             <>
-            <div style={{ height: markerLabelClearance }} />
             <DndContext
               sensors={sensors}
               collisionDetection={closestCenter}
@@ -1240,6 +1214,22 @@ export const Timeline = forwardRef<TimelineRef, TimelineProps>(function Timeline
                 ))}
               </>
             )}
+            {todayPosition >= 0 && todayPosition <= totalWidth && (
+              <div className={styles.todayDate} style={{ left: todayPosition }}>{format(new Date(), 'd MMM')}</div>
+            )}
+            <PeriodMarkerLabels
+              markers={periodMarkers}
+              rowOf={markerRows.rowOf}
+              timelineStart={timelineStart}
+              dayWidth={dayWidth}
+              isLocked={isLocked}
+              onContextMenu={(e, marker) => setPeriodMarkerItemMenu({
+                x: e.clientX,
+                y: e.clientY,
+                markerId: marker.id,
+                marker
+              })}
+            />
           </div>
 
           {/* Lanes */}
@@ -1264,10 +1254,6 @@ export const Timeline = forwardRef<TimelineRef, TimelineProps>(function Timeline
               ))}
               {displayMode !== 'year' && (
                 <>
-                  {/* Faint month lines */}
-                  {monthMarkers.map(({ left }, i) => (
-                    <div key={`m-${i}`} className={styles.gridLine} style={{ left }} />
-                  ))}
                   {/* Stronger quarter lines, strongest at FY boundaries */}
                   {quarterSegments.map(({ key, left, isFyStart }) => (
                     left > 0 ? (
@@ -1301,10 +1287,7 @@ export const Timeline = forwardRef<TimelineRef, TimelineProps>(function Timeline
 
               {/* Today line */}
               {todayPosition >= 0 && todayPosition <= totalWidth && (
-                <div className={styles.todayLine} style={{ left: todayPosition }}>
-                  <span className={styles.todayCap} />
-                  <div className={styles.todayLabel}>Today</div>
-                </div>
+                <div className={styles.todayLine} style={{ left: todayPosition }} />
               )}
 
               {/* Dependencies SVG layer - hidden in fullscreen mode */}
@@ -1395,19 +1378,6 @@ export const Timeline = forwardRef<TimelineRef, TimelineProps>(function Timeline
                 );
               })}
 
-              {/* Marker labels, after the lanes so they can be hovered and right-clicked */}
-              <PeriodMarkerLabels
-                markers={periodMarkers}
-                timelineStart={timelineStart}
-                dayWidth={dayWidth}
-                isLocked={isLocked}
-                onContextMenu={(e, marker) => setPeriodMarkerItemMenu({
-                  x: e.clientX,
-                  y: e.clientY,
-                  markerId: marker.id,
-                  marker
-                })}
-              />
 
               {/* Dependency creation preview overlay */}
               <DependencyCreationOverlay
