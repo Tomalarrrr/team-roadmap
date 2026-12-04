@@ -1162,12 +1162,27 @@ function carveBox(state: SlugsState, x0: number, y0: number, x1: number, y1: num
 
 // --- Bodies against the land ---
 
+/**
+ * Whether the box about (x, y) holds no land. The computer's walks ask this hundreds of thousands of times
+ * a turn, so it reads the rows itself, and from the bottom up: what stops a body is most often under it.
+ */
 function boxFree(t: Uint8Array, x: number, y: number, hw: number, hh: number): boolean {
-  for (let dy = -hh; dy < hh; dy++) {
-    for (let dx = -hw; dx <= hw; dx++) {
-      if (solidAt(t, x + dx, y + dy)) return false;
-    }
+  const W = widthOf(t);
+  const from = Math.max(0, x - hw);
+  const to = Math.min(W - 1, x + hw);
+  for (let row = y + hh - 1; row >= y - hh; row--) {
+    if (row < 0 || row >= H) continue;
+    for (let i = row * W + from, end = row * W + to; i <= end; i++) if (t[i] !== 0) return false;
   }
+  return true;
+}
+
+/** Whether the row a slug's box newly covers one px lower than (x, y) is clear: with the box clear at y, it is then clear at y + 1. */
+function rowUnderFree(t: Uint8Array, x: number, y: number): boolean {
+  const row = y + SLUG_HALF_H;
+  if (row < 0 || row >= H) return true;
+  const W = widthOf(t);
+  for (let i = row * W + Math.max(0, x - SLUG_HALF_W), end = row * W + Math.min(W - 1, x + SLUG_HALF_W); i <= end; i++) if (t[i] !== 0) return false;
   return true;
 }
 
@@ -2311,16 +2326,57 @@ const steelAt = (t: Uint8Array, x: number, y: number) => {
   return [[0, 0], [-2, 0], [2, 0], [0, -2], [0, 2]].some(([dx, dy]) => x + dx >= 0 && x + dx < W && y + dy >= 0 && y + dy < H && t[(y + dy) * W + x + dx] === STEEL);
 };
 
-const projHitsLand = (t: Uint8Array, x: number, y: number) =>
-  solidAt(t, x, y) || solidAt(t, x - 2, y) || solidAt(t, x + 2, y) || solidAt(t, x, y - 2) || solidAt(t, x, y + 2);
+function projHitsLand(t: Uint8Array, x: number, y: number): boolean {
+  const W = widthOf(t);
+  // Every px of every shot the computer tries out asks this. Clear of the field's edge, which is nearly always, the five need no bounds of their own.
+  if (x >= 2 && x < W - 2 && y >= 2 && y < H - 2) {
+    const i = y * W + x;
+    return t[i] !== 0 || t[i - 2] !== 0 || t[i + 2] !== 0 || t[i - 2 * W] !== 0 || t[i + 2 * W] !== 0;
+  }
+  return solidAt(t, x, y) || solidAt(t, x - 2, y) || solidAt(t, x + 2, y) || solidAt(t, x, y - 2) || solidAt(t, x, y + 2);
+}
 
 function slugHitBy(state: SlugsState, p: Proj, x: number, y: number): Slug | undefined {
-  return state.slugs.find((s) => s.alive && (p.free || s.id !== p.owner) && onBody(s, x, y, 2));
+  for (const s of state.slugs) if (s.alive && (p.free || s.id !== p.owner) && onBody(s, x, y, 2)) return s;
+  return undefined;
 }
 
 /** A barrel or crate at (x, y), which a shot stops at. A mine or a spring pad lies too flat to be hit. */
-const barrelAt = (state: SlugsState, x: number, y: number) =>
-  state.objs.find((o) => o.kind !== 'mine' && o.kind !== 'spring' && Math.abs(px(o.x) - x) <= objHalf(o.kind).w && Math.abs(px(o.y) - y) <= objHalf(o.kind).h);
+function barrelAt(state: SlugsState, x: number, y: number): Obj | undefined {
+  for (const o of state.objs) {
+    if (o.kind === 'mine' || o.kind === 'spring') continue;
+    const half = objHalf(o.kind);
+    if (Math.abs(px(o.x) - x) <= half.w && Math.abs(px(o.y) - y) <= half.h) return o;
+  }
+  return undefined;
+}
+
+/**
+ * Whether a shot crossing the box of px from (lox, loy) to (hix, hiy) could meet a slug, or a barrel or
+ * crate, anywhere in it. A tick's flight is asked this once, and on most ticks the answer spares every px
+ * of it the asking: the computer tries out thousands of flights a turn, each px of each against every slug.
+ */
+function slugNear(state: SlugsState, lox: number, loy: number, hix: number, hiy: number): boolean {
+  for (const s of state.slugs) {
+    if (!s.alive) continue;
+    const b = BUILD[s.build];
+    const x = px(s.x);
+    const y = bodyY(s);
+    if (x >= lox - b.halfW - 2 && x <= hix + b.halfW + 2 && y >= loy - b.halfH - 2 && y <= hiy + b.halfH + 2) return true;
+  }
+  return false;
+}
+
+function barrelNear(state: SlugsState, lox: number, loy: number, hix: number, hiy: number): boolean {
+  for (const o of state.objs) {
+    if (o.kind === 'mine' || o.kind === 'spring') continue;
+    const half = objHalf(o.kind);
+    const x = px(o.x);
+    const y = px(o.y);
+    if (x >= lox - half.w && x <= hix + half.w && y >= loy - half.h && y <= hiy + half.h) return true;
+  }
+  return false;
+}
 
 export type ProjFate = 'flying' | 'boom' | 'gone';
 
@@ -2364,6 +2420,13 @@ export function stepProj(state: SlugsState, p: Proj, live: boolean): ProjFate {
   const steps = Math.max(1, Math.ceil(Math.max(Math.abs(p.vx), Math.abs(p.vy)) / ONE));
   const x0 = p.x;
   const y0 = p.y;
+  // Every px of the tick's flight lies between where it starts and where its speed would take it.
+  const lox = Math.min(px(x0), px(x0 + p.vx));
+  const hix = Math.max(px(x0), px(x0 + p.vx));
+  const loy = Math.min(px(y0), px(y0 + p.vy));
+  const hiy = Math.max(px(y0), px(y0 + p.vy));
+  const slugs = slugNear(state, lox, loy, hix, hiy);
+  const barrels = (p.fuse < 0 || p.kind === 'sticky') && barrelNear(state, lox, loy, hix, hiy);
   for (let i = 1; i <= steps; i++) {
     const nx = x0 + Math.trunc((p.vx * i) / steps);
     const ny = y0 + Math.trunc((p.vy * i) / steps);
@@ -2385,9 +2448,9 @@ export function stepProj(state: SlugsState, p: Proj, live: boolean): ProjFate {
     if (ix < -600 || ix > W + 600) return 'gone';
     const owner = state.slugs[p.owner];
     if (!p.free && owner && !onBody(owner, ix, iy, 2)) p.free = true;
-    const target = slugHitBy(state, p, ix, iy);
+    const target = slugs ? slugHitBy(state, p, ix, iy) : undefined;
     const land = projHitsLand(t, ix, iy);
-    const barrel = (p.fuse < 0 || p.kind === 'sticky') && !target && !land ? barrelAt(state, ix, iy) : undefined;
+    const barrel = barrels && !target && !land ? barrelAt(state, ix, iy) : undefined;
     if (!land && !target && !barrel) {
       p.x = nx;
       p.y = ny;
@@ -3322,7 +3385,7 @@ function footAt(t: Uint8Array, x: number, y: number, climb: number, barrels = NO
     if (!fitsAmong(t, barrels, x, y - up)) continue;
     let ny = y - up;
     let down = 0;
-    while (down <= STEP_PX && fitsAmong(t, barrels, x, ny + 1)) {
+    while (down <= STEP_PX && rowUnderFree(t, x, ny) && !barrels.some((o) => inBarrel(o, x, ny + 1))) {
       ny++;
       down++;
     }
@@ -3340,10 +3403,9 @@ const CLIMB_MOST = 14;
 const CLIMB_RUN = 4;
 
 /** Whether the ground from column `x` on rises more than CLIMB_MOST within CLIMB_RUN px. */
-function tooSteep(t: Uint8Array, x: number, y: number, dir: number, climb: number): boolean {
+function tooSteep(t: Uint8Array, x: number, y: number, dir: number, climb: number, first = footAt(t, x, y, climb)): boolean {
   // Only a step that rises can start a climb too steep; the window is checked again
   // from where the rise begins. This keeps flat walking (and the computer's plans) cheap.
-  const first = footAt(t, x, y, climb);
   if (!first || first.drop || first.y >= y) return false;
   let at = first.y;
   for (let k = 1; k < CLIMB_RUN; k++) {
@@ -3365,8 +3427,10 @@ function stepAlong(state: SlugsState, slug: Slug, dir: number, climb: number, ke
   const x = px(slug.x) + dir;
   const y = px(slug.y);
   if (x < -40 || x > W + 40) return false;
-  const foot = footAt(t, x, y, climb, barrelsFor(state, slug));
-  if (!foot || tooSteep(t, x, y, dir, climb)) return false;
+  const barrels = barrelsFor(state, slug);
+  const foot = footAt(t, x, y, climb, barrels);
+  // The slope is measured on the land alone. With no barrel about, the foot just found is the land's.
+  if (!foot || tooSteep(t, x, y, dir, climb, barrels === NO_BARRELS ? foot : undefined)) return false;
   slug.x = x * ONE + (slug.x - px(slug.x) * ONE);
   slug.y = foot.y * ONE;
   if (foot.drop) {

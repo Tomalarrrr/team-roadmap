@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { FIELD_W, BOOST, H, KEY, ONE, advance, cloneState, explode, fits, newGame, px, type Input, type SlugEvent, type SlugsState } from '../slugsGameLogic';
+import {
+  FIELD_W, BOOST, H, KEY, ONE, SLUG_HALF_H, SLUG_HALF_W, advance, cloneState, explode, fits, newGame, px, solidAt,
+  type FieldSize, type Input, type SlugEvent, type SlugsState,
+} from '../slugsGameLogic';
 
 const W = FIELD_W.regular;
 
@@ -236,6 +239,43 @@ describe('standing', () => {
     run(s, 200);
     expect(s.slugs[0].x).toBe(760 * ONE);
     expect(s.slugs[0].y).toBe(y);
+  });
+});
+
+describe('room for a slug', () => {
+  // fits() reads the land's rows itself, for speed; this is the answer it stands in for.
+  const cellByCell = (t: Uint8Array, x: number, y: number) => {
+    for (let dy = -SLUG_HALF_H; dy < SLUG_HALF_H; dy++) {
+      for (let dx = -SLUG_HALF_W; dx <= SLUG_HALF_W; dx++) {
+        if (solidAt(t, x + dx, y + dy)) return false;
+      }
+    }
+    return true;
+  };
+
+  it.each(['small', 'regular', 'large'] as FieldSize[])('is what its cells say, at and past every edge of a %s field', (field) => {
+    const t = newGame(4, [{ name: 'A', control: 'human' }, { name: 'B', control: 'human' }], 1, { field }).terrain;
+    const width = FIELD_W[field];
+    // Solid to the very corners, so a box hanging over an edge has land under the part still on the field.
+    for (const [x0, y0] of [[0, 0], [width - 6, 0], [0, H - 6], [width - 6, H - 6]]) {
+      for (let y = y0; y < y0 + 6; y++) t.fill(1, y * width + x0, y * width + x0 + 6);
+    }
+    const xs = [...Array.from({ length: 30 }, (_, i) => i - 12), ...Array.from({ length: 30 }, (_, i) => width - 18 + i)];
+    const ys = [...Array.from({ length: 40 }, (_, i) => i - 16), ...Array.from({ length: 40 }, (_, i) => H - 24 + i)];
+    const wrong: string[] = [];
+    let free = 0;
+    const check = (x: number, y: number) => {
+      const want = cellByCell(t, x, y);
+      if (want) free++;
+      if (fits(t, x, y) !== want) wrong.push(`${x},${y}`);
+    };
+    for (const x of xs) for (const y of ys) check(x, y);
+    // Across the middle of the field, where the land's own shape decides.
+    for (let x = 5; x < width; x += 7) for (let y = 3; y < H; y += 5) check(x, y);
+    expect(wrong).toEqual([]);
+    // Both answers were asked for: some of these boxes had room and some had not.
+    expect(free).toBeGreaterThan(1000);
+    expect(free).toBeLessThan(xs.length * ys.length + Math.ceil(width / 7) * Math.ceil(H / 5) - 1000);
   });
 });
 
