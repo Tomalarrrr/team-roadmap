@@ -266,3 +266,38 @@ describe('an edit still waiting to be sent', () => {
     expect(api.updateProjectAtPath).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('a project stored with the old EPR flag', () => {
+  beforeEach(async () => {
+    const flagged = { ...project('a'), epr: true, tags: ['Clinical'] };
+    await act(async () => { deliver({ ...board(), projects: [flagged, project('b')] }, Date.now()); });
+  });
+
+  it('loads carrying the EPR tag', () => {
+    expect(hook.data.projects[0].tags).toEqual(['Clinical', 'EPR']);
+  });
+
+  it('loads carrying the EPR tag on a board that fails validation too', async () => {
+    const invalid = { ...project('c'), startDate: '2027-01-01', epr: true, tags: ['Clinical'] };
+    await act(async () => { deliver({ ...board(), projects: [invalid, project('b')] }, Date.now()); });
+    expect(hook.data.projects[0].tags).toEqual(['Clinical', 'EPR']);
+  });
+
+  it('writes its tags in the same save that clears the flag', async () => {
+    act(() => { void hook.updateProject('a', { epr: undefined }); });
+    await later(450);
+    expect(vi.mocked(api.updateProjectAtPath).mock.calls[0]).toEqual(['a', { epr: null, tags: ['Clinical', 'EPR'] }]);
+  });
+
+  it('loses EPR when the tag was removed in that save', async () => {
+    act(() => { void hook.updateProject('a', { epr: undefined, tags: ['Clinical'] }); });
+    await later(450);
+    expect(vi.mocked(api.updateProjectAtPath).mock.calls[0]).toEqual(['a', { epr: null, tags: ['Clinical'] }]);
+  });
+
+  it('control: a save that leaves the flag alone does not write the tags', async () => {
+    act(() => { void hook.updateProject('a', { title: 'a2' }); });
+    await later(450);
+    expect(vi.mocked(api.updateProjectAtPath).mock.calls[0]).toEqual(['a', { title: 'a2' }]);
+  });
+});

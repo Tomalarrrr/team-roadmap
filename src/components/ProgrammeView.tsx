@@ -101,7 +101,7 @@ export function ProgrammeView({ projects }: ProgrammeViewProps) {
       {inYear.length > 0 && (
         <div className={`${s.row} ${s.head}`}>
           <span className={s.title}>Project</span>
-          <span className={s.owner}>Owner</span>
+          <span className={s.owner}>Lead</span>
           <span className={s.size}>Size</span>
           <span className={s.status}>Status</span>
           <span className={s.scale}>

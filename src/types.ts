@@ -30,9 +30,11 @@ export interface Project {
   statusColor: string;
   size: ProjectSize; // Effort size; historic projects default to 'small' on load.
   scoring?: ProjectScoring; // Capacity-matrix answers that derived the size.
-  epr?: boolean; // Part of the EPR (Electronic Patient Record) programme. Absent = no.
+  epr?: boolean; // Old EPR flag, read as the EPR tag on load and cleared by the next form save (see utils/projectTags.ts).
   tags?: string[]; // Free-text category labels (see utils/projectTags.ts). Absent = none.
   programme?: string; // The one programme this work reports under (see utils/programmes.ts). Absent = unassigned.
+  areaUrl?: string; // https link to the project's area in SharePoint (see utils/projectLinks.ts). Absent = none.
+  requestUrl?: string; // https link to the project's request in the SharePoint request log. Absent = none.
   // End date first agreed, kept so later moves show as slip. Stamped when the
   // project is created; projects that predate the field have none.
   baselineEndDate?: string;
@@ -54,11 +56,6 @@ export type ProjectStatus =
   | 'deferred'
   | 'complete';
 
-// EPR programme membership as a filter dimension: 'yes' matches projects with
-// the EPR box ticked, 'no' matches the rest (box unticked, or a project that
-// predates the field).
-export type EprFilter = 'yes' | 'no';
-
 // Where a project sits relative to today. A pure date fact, deliberately
 // independent of the workflow status: "Current" is about the bar crossing the
 // today line, "On Track" is about how the work is going. They AND together, so
@@ -73,7 +70,6 @@ export interface FilterState {
   owners: string[];
   sizes: ProjectSize[];
   statuses: ProjectStatus[];
-  epr: EprFilter[];
   tags: string[];
   timeframes: Timeframe[];
 }

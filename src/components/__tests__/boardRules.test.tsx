@@ -96,13 +96,13 @@ describe('board rules, capacity and programme views', () => {
       const el = render(<ProgrammeView projects={[project('Wee', {}), project('Huge', { size: 'full-time' }), project('Old', { startDate: '2025-04-01', endDate: '2026-03-31' })]} />);
       const head = () => el.querySelector('h3')!.parentElement!.previousElementSibling!.textContent;
       // Today, 12 Oct, sits where the Oct label would be, so it replaces it.
-      expect(head()).toBe('ProjectOwnerSizeStatusAprJulJan12 OctEnd date');
+      expect(head()).toBe('ProjectLeadSizeStatusAprJulJan12 OctEnd date');
       expect(row(el, 'Huge')).toBe('HugeAmyFull TimeOn Track31 Dec 2026');
       const height = (title: string) =>
         [...el.querySelectorAll('li')].find(li => li.textContent!.startsWith(title))!.querySelector<HTMLElement>('span[style*="width"]')!.style.height;
       expect([height('Wee'), height('Huge')]).toEqual(['4px', '10px']);
       click(el.querySelector('[aria-label="Previous financial year"]')!);
-      expect(head()).toBe('ProjectOwnerSizeStatusAprJulOctJanEnd date');
+      expect(head()).toBe('ProjectLeadSizeStatusAprJulOctJanEnd date');
     });
 
     it('cuts a bar square where the project runs past the edge of the year', () => {
@@ -163,10 +163,19 @@ describe('board rules, capacity and programme views', () => {
     );
     const submit = (el: HTMLElement) => act(async () => { el.querySelector('form')!.requestSubmit(); });
 
+    const programmeChip = (el: HTMLElement) => el.querySelector('[title="Programme"]')?.firstChild?.textContent;
+    const enter = (el: HTMLElement, text: string) => {
+      const box = el.querySelector<HTMLInputElement>('#pw-tag')!;
+      type(box, text);
+      act(() => { box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
+    };
+
     it('offers the board\'s programmes and leaves programme and baseline out of an untouched save', async () => {
       const onSubmit = vi.fn();
       const el = open(onSubmit);
-      expect([...el.querySelectorAll('#pw-programme option')].map(o => o.textContent)).toEqual(['No programme', 'Clinical', 'Estates']);
+      expect(el.querySelector('label[for="pw-tag"]')?.textContent).toBe('Programme and tags');
+      expect(programmeChip(el)).toBe('Clinical');
+      expect([...el.querySelectorAll('button[aria-label^="Change programme to"]')].map(b => b.textContent)).toEqual(['Estates']);
       expect(el.textContent).toContain('First planned to end 10 Dec 2026, now 3 weeks later.');
       await submit(el);
       expect(onSubmit).toHaveBeenCalledTimes(1);
@@ -177,10 +186,52 @@ describe('board rules, capacity and programme views', () => {
     it('saves a cleared programme as an explicit undefined so the merge removes it', async () => {
       const onSubmit = vi.fn();
       const el = open(onSubmit);
-      type(el.querySelector<HTMLSelectElement>('#pw-programme')!, '');
+      click(el.querySelector('button[aria-label="Remove programme Clinical"]')!);
+      expect(programmeChip(el)).toBeUndefined();
       await submit(el);
       expect('programme' in onSubmit.mock.calls[0][0]).toBe(true);
       expect(onSubmit.mock.calls[0][0].programme).toBeUndefined();
+    });
+
+    it('takes a programme from the same box as tags: a listed name sets it, anything else is a tag', async () => {
+      const onSubmit = vi.fn();
+      const el = open(onSubmit);
+      enter(el, 'estates');
+      expect(programmeChip(el)).toBe('Estates');
+      enter(el, 'Wards');
+      expect(programmeChip(el)).toBe('Estates');
+      type(el.querySelector<HTMLInputElement>('#pw-tag')!, 'Theatres');
+      await submit(el);
+      expect(onSubmit.mock.calls[0][0].programme).toBe('Estates');
+      expect(onSubmit.mock.calls[0][0].tags).toEqual(['Wards', 'Theatres']);
+    });
+
+    it('sets the programme from its suggestion, replacing the one it had', async () => {
+      const onSubmit = vi.fn();
+      const el = open(onSubmit);
+      click(el.querySelector('button[aria-label="Change programme to Estates"]')!);
+      expect(programmeChip(el)).toBe('Estates');
+      expect([...el.querySelectorAll('button[aria-label^="Change programme to"]')].map(b => b.textContent)).toEqual(['Clinical']);
+      await submit(el);
+      expect(onSubmit.mock.calls[0][0].programme).toBe('Estates');
+    });
+
+    it('has no EPR box: a project with the old flag shows the EPR tag and its save clears the flag', async () => {
+      const onSubmit = vi.fn();
+      const el = open(onSubmit, project('p1', { title: 'Ward handover', epr: true, tags: ['EPR'] }));
+      expect(el.querySelector('input[type="checkbox"]')).toBeNull();
+      expect(el.textContent).not.toContain('Part of the EPR');
+      expect(el.querySelector('button[aria-label="Remove tag EPR"]')).not.toBeNull();
+      await submit(el);
+      expect('epr' in onSubmit.mock.calls[0][0]).toBe(true);
+      expect(onSubmit.mock.calls[0][0].epr).toBeUndefined();
+    });
+
+    it('control: a project without the flag sends no epr key', async () => {
+      const onSubmit = vi.fn();
+      const el = open(onSubmit, project('p1', { title: 'Ward handover', tags: ['EPR'] }));
+      await submit(el);
+      expect('epr' in onSubmit.mock.calls[0][0]).toBe(false);
     });
 
     it('re-plans the baseline to the current end date only when asked', async () => {
@@ -195,7 +246,7 @@ describe('board rules, capacity and programme views', () => {
     it('says a project has no first planned end date and can record one', async () => {
       const onSubmit = vi.fn();
       const el = open(onSubmit, project('p1', { title: 'Legacy' }));
-      expect(el.textContent).toContain('No first planned end date was recorded for this project.');
+      expect(el.textContent).toContain('First planned end not recorded.');
       click([...el.querySelectorAll('button')].find(b => b.textContent === 'Record this end date')!);
       await submit(el);
       expect(onSubmit.mock.calls[0][0].baselineEndDate).toBe('2026-12-31');
@@ -220,15 +271,15 @@ describe('board rules, capacity and programme views', () => {
     it('exports programme, first planned end and the board\'s completion wording', () => {
       const csv = projectsToCSV(
         [
-          project('Alpha', { programme: 'Clinical', baselineEndDate: '2026-12-10', statusSetOn: '2026-09-04' }),
+          project('Alpha', { programme: 'Clinical', baselineEndDate: '2026-12-10', statusSetOn: '2026-09-04', areaUrl: 'https://example.sharepoint.com/sites/Alpha', requestUrl: 'https://example.sharepoint.com/Lists/Requests/DispForm.aspx?ID=7,8' }),
           project('Charlie', { endDate: '2026-09-01' }),
         ],
         '2026-10-12',
         7,
       ).split('\n');
-      expect(csv[0]).toBe('Title,Owner,Programme,Start Date,End Date,First Planned End,Status,Status Set On,Size,EPR,Tags,Milestones Count');
-      expect(csv[1]).toBe('Alpha,Amy,Clinical,2026-05-01,2026-12-31,2026-12-10,On Track,2026-09-04,Small,No,,0');
-      expect(csv[2]).toBe('Charlie,Amy,,2026-05-01,2026-09-01,,Complete (assumed),,Small,No,,0');
+      expect(csv[0]).toBe('Title,Owner,Programme,Start Date,End Date,First Planned End,Status,Status Set On,Size,Tags,Milestones Count,SharePoint Area,SharePoint Request');
+      expect(csv[1]).toBe('Alpha,Amy,Clinical,2026-05-01,2026-12-31,2026-12-10,On Track,2026-09-04,Small,,0,https://example.sharepoint.com/sites/Alpha,"https://example.sharepoint.com/Lists/Requests/DispForm.aspx?ID=7,8"');
+      expect(csv[2]).toBe('Charlie,Amy,,2026-05-01,2026-09-01,,Complete (assumed),,Small,,0,,');
     });
   });
 });

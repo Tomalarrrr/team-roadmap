@@ -20,6 +20,7 @@ import { getLastFirebaseActivity } from '../firebase';
 import { projectToFirebase } from '../utils/firebaseConversions';
 import { createWriteCoalescer } from '../utils/writeCoalescer';
 import { changedFields } from '../utils/objectDiff';
+import { withEprAsTag } from '../utils/projectTags';
 import { undoChange } from '../utils/undoChange';
 import type { RoadmapData, Project, Milestone, TeamMember, Dependency, LeaveBlock, PeriodMarker } from '../types';
 import { v4 as uuidv4 } from 'uuid';
@@ -91,7 +92,7 @@ function normalizeData(newData: Partial<RoadmapData>): RoadmapData {
   const result = safeValidateRoadmapData(newData);
 
   if (result.success) {
-    return { ...result.data, projects: deriveSizeFromScoring(result.data.projects) };
+    return { ...result.data, projects: deriveSizeFromScoring(withEprAsTag(result.data.projects)) };
   }
 
   // Log validation errors in development
@@ -109,7 +110,7 @@ function normalizeData(newData: Partial<RoadmapData>): RoadmapData {
     }))
   }));
   return {
-    projects: deriveSizeFromScoring(projects),
+    projects: deriveSizeFromScoring(withEprAsTag(projects)),
     teamMembers: newData.teamMembers || [],
     dependencies: newData.dependencies || [],
     leaveBlocks: newData.leaveBlocks || [],
@@ -600,6 +601,10 @@ export function useRoadmap() {
       const before = change.before.projects.find(p => p.id === projectId);
       const after = dataRef.current.projects.find(p => p.id === projectId);
       const patch = after ? changedFields(before, after) : {};
+      // The old EPR flag loads as the EPR tag (normalizeData), so the
+      // tags held here can have a tag the stored ones lack. Clearing the flag
+      // writes the tags with it, or EPR would go too.
+      if (after && 'epr' in patch && after.epr !== true) patch.tags = after.tags;
       // Nothing to send if the project was deleted mid-burst or nothing changed.
       if (!before || !after || Object.keys(patch).length === 0) {
         endChange(change);

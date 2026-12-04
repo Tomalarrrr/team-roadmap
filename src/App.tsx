@@ -205,7 +205,6 @@ function App() {
           owners: storedFilters.owners,
           sizes: storedFilters.sizes,
           statuses: storedFilters.statuses,
-          epr: storedFilters.epr,
           tags: storedFilters.tags,
           timeframes: storedFilters.timeframes
         };
@@ -215,7 +214,7 @@ function App() {
       }
     }, 500);
     return () => clearTimeout(timer);
-  }, [storedFilters.owners, storedFilters.sizes, storedFilters.statuses, storedFilters.epr, storedFilters.tags, storedFilters.timeframes]);
+  }, [storedFilters.owners, storedFilters.sizes, storedFilters.statuses, storedFilters.tags, storedFilters.timeframes]);
 
   // Tags live on the projects, so the board is the tag list. A stored tag
   // filter is applied only while some project still carries that tag.
@@ -638,8 +637,9 @@ function App() {
             endDate: newEnd,
             statusColor: normalizeStatusColor(project.statusColor),
             size: project.size ?? DEFAULT_SIZE,
-            epr: project.epr,
             programme: project.programme,
+            // The copy shares the project's SharePoint area; its request is its own.
+            areaUrl: project.areaUrl,
             scoring: project.scoring,
             tags: project.tags
           }).then(() => {
@@ -1076,7 +1076,6 @@ function App() {
               projects={data.projects}
               onSubmit={handleAddProject}
               onCancel={closeModal}
-              hideOwner
             />
           )}
         </Suspense>
@@ -1097,7 +1096,9 @@ function App() {
                 epr: modal.project.epr,
                 tags: modal.project.tags,
                 programme: modal.project.programme,
-                baselineEndDate: modal.project.baselineEndDate
+                baselineEndDate: modal.project.baselineEndDate,
+                areaUrl: modal.project.areaUrl,
+                requestUrl: modal.project.requestUrl
               }}
               initialScoring={modal.project.scoring}
               initialMilestones={modal.project.milestones}

@@ -20,12 +20,12 @@ export const projectSchema = z.object({
     scores: z.record(z.string(), z.number().min(0).max(3)),
     total: z.number().min(0).max(21),
   }).optional(),
-  // EPR programme flag — declared so validateForm preserves it on submit.
-  epr: z.boolean().optional(),
   // Category tags — declared so validateForm preserves them on submit.
   tags: z.array(z.string().min(1).max(50, 'Tag too long')).max(20, 'At most 20 tags per project').optional(),
   // Declared so validateForm preserves them on submit.
   programme: z.string().min(1).max(50).optional(),
+  areaUrl: z.string().max(2000).regex(/^https:\/\//, 'Paste a link that starts with https://').optional(),
+  requestUrl: z.string().max(2000).regex(/^https:\/\//, 'Paste a link that starts with https://').optional(),
   baselineEndDate: dateStringSchema.optional()
 }).refine(data => new Date(data.endDate) >= new Date(data.startDate), {
   message: 'End date must be on or after start date',

@@ -79,8 +79,9 @@ export function useClipboard({ onPasteProject, onShowToast }: UseClipboardOption
         endDate: toISODateString(addDays(now, duration)),
         statusColor: originalProject.statusColor,
         size: originalProject.size ?? DEFAULT_SIZE,
-        epr: originalProject.epr,
         programme: originalProject.programme,
+        // The copy shares the project's SharePoint area; its request is its own.
+        areaUrl: originalProject.areaUrl,
         scoring: originalProject.scoring,
         tags: originalProject.tags,
         milestones: milestonesOffset,
