@@ -17,20 +17,28 @@ const project = (title) => ({ id: 'p1', title, owner: 'Ann', startDate: '2026-11
 const seed = (title = 'Probe') => db.put('roadmap', { projects: { p1: project(title) }, teamMembers: { m1: { id: 'm1', name: 'Ann', jobTitle: 'x', order: 0 } } });
 const startOf = async () => (await db.get('roadmap/projects/p1')).startDate;
 
-/** A front door. `block(path)` and `api(method, path, body)` name the fault now. */
+/**
+ * A front door. `block(path)` and `api(method, path, body)` name the fault now: a
+ * status for a filter's page, or hang, reset, late 403 (one after 1.5 s), filter
+ * stall (a filter's 200 headers and no body), or proxy stall (the proxy's answer,
+ * the write made, with its body held back). `got` lists the proxy's answers.
+ */
 async function serve() {
-  const st = { block: () => null, api: () => null, swTag: '', log: [] };
+  const st = { block: () => null, api: () => null, swTag: '', log: [], got: [] };
   const server = createServer(async (q, r) => {
     const path = new URL(q.url, 'http://x').pathname;
     let body = '';
     for await (const piece of q) body += piece;
-    const fault = path.startsWith('/api/') ? st.api(q.method, path, body) : st.block(path);
+    let fault = path.startsWith('/api/') ? st.api(q.method, path, body) : st.block(path);
     if (path.startsWith('/api/')) st.log.push(`${q.method} ${path} ${fault ?? ''}`);
     if (fault === 'hang') return;
     if (fault === 'reset') { q.socket.destroy(); return; }
-    if (fault) { r.writeHead(Number(fault), { 'content-type': 'text/html' }); r.end(BLOCKED); return; }
+    if (fault === 'late 403') { await sleep(1500); fault = '403'; }
+    if (fault === 'filter stall') { r.writeHead(200, { 'content-type': 'text/html' }); r.flushHeaders(); return; }
+    if (fault && fault !== 'proxy stall') { r.writeHead(Number(fault), { 'content-type': 'text/html' }); r.end(BLOCKED); return; }
     if (path.startsWith('/api/')) {
       const a = await proxy(q.method, path.replace('/api/db/', ''), q.headers, body);
+      st.got.push(`${q.method} ${a.status}`);
       if (q.headers.accept?.includes('event-stream')) {
         r.writeHead(a.status, { 'content-type': 'text/event-stream' });
         const reader = a.body.getReader();
@@ -39,8 +47,8 @@ async function serve() {
         r.end();
         return;
       }
-      const etag = a.headers.get('etag');
-      r.writeHead(a.status, { 'content-type': 'application/json', ...(etag && { etag }) });
+      r.writeHead(a.status, Object.fromEntries(a.headers));
+      if (fault === 'proxy stall') { r.flushHeaders(); return; }
       r.end([204, 304].includes(a.status) ? undefined : await a.text());
       return;
     }
@@ -277,6 +285,50 @@ const CASES = {
       st.close();
     }
     return { ok: Object.values(seen).every((s) => s.told && s.blocked > 0 && s.undone && s.server === '2026-11-20'), seen };
+  },
+  async 'quiet board: the page says it is connected'() {
+    await seed('Quiet');
+    const st = await serve(), page = await open(st);
+    const from = st.got.length;
+    await sleep(21_000);
+    const polls = st.got.slice(from).filter((g) => g.startsWith('GET'));
+    const offline = (await text(page)).includes('Cannot reach the server');
+    // At 5 s apart, 4 or 5; failed polls are asked again sooner.
+    return { ok: !offline && polls.length >= 3 && polls.length <= 5 && polls.every((g) => g === 'GET 304'), offline, polls };
+  },
+  async 'roadmap save whose answer stalls after its headers'() {
+    const seen = {};
+    for (const how of ['proxy stall', 'filter stall']) {
+      const { st, page } = await editing();
+      const before = await label(page);
+      st.api = (m) => (m === 'PATCH' ? how : null);
+      await page.keyboard.press(']');
+      // Past the 12 s a body is waited for, and, behind a filter, its three retries.
+      let told = false;
+      for (const from = Date.now(); !told && Date.now() - from < (how === 'proxy stall' ? 16_000 : 70_000);) {
+        await sleep(500);
+        told = (await text(page)).includes(UNDONE);
+      }
+      seen[how] = { told, server: await startOf(), kept: (await label(page)) !== before, writes: writes(st) };
+      st.close();
+    }
+    const kept = seen['proxy stall'], undone = seen['filter stall'];
+    return {
+      ok: !kept.told && kept.kept && kept.server !== '2026-11-20' && kept.writes === 1 && undone.told && !undone.kept && undone.server === '2026-11-20',
+      seen,
+    };
+  },
+  async 'two saves that fail in a row leave the dates the server has'() {
+    const { st, page } = await editing();
+    const before = await label(page);
+    st.api = (m) => (m === 'PATCH' ? 'late 403' : null);
+    await page.keyboard.press(']');
+    // The second edit starts while the first is still being sent.
+    await sleep(800);
+    await page.keyboard.press(']');
+    await sleep(4500);
+    const after = await label(page);
+    return { ok: after === before && writes(st) === 2 && (await startOf()) === '2026-11-20', before, after, writes: writes(st) };
   },
   async 'roadmap comes back after an outage by itself'() {
     const seen = [];
