@@ -11,6 +11,9 @@ vi.mock('../api/slugsApi', async (actual) => ({
   setReady: vi.fn(async () => {}),
 }));
 
+// The lobby pictures every map: two dozen lands to build, seconds of work these tests are not about, on a canvas jsdom lacks.
+vi.mock('../components/slugs/MapPicker', () => ({ MapPicker: () => null }));
+
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const lobby = (set?: string, status: SlugsMatch['status'] = 'waiting'): SlugsRoom => ({

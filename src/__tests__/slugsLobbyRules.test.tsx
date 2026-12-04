@@ -19,11 +19,8 @@ vi.mock('../api/slugsApi', async (actual) => ({
   vacateSeat: vi.fn(async () => {}),
 }));
 
-// jsdom has no 2D canvas for the lobby's map pictures.
-vi.mock('../components/slugs/menuArt', async (actual) => ({
-  ...(await actual<typeof import('../components/slugs/menuArt')>()),
-  paintMapThumb: () => {},
-}));
+// The lobby pictures every map: two dozen lands to build, seconds of work these tests are not about, on a canvas jsdom lacks.
+vi.mock('../components/slugs/MapPicker', () => ({ MapPicker: () => null }));
 
 const api = await import('../api/slugsApi');
 const { AnswerError } = await import('../api/answer');

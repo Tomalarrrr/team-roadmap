@@ -1758,11 +1758,15 @@ export function newGame(seed: number, setups: TeamSetup[], perTeam: number, opti
     opts,
     events: [],
   };
+  // Names are dealt by a generator of their own, as the tempers below are. The match's generator still moves on
+  // by the 35 draws that shuffling the first pool of 36 names took, so seats and every later draw fall where they did.
   const names = [...SLUG_NAMES];
+  const naming = { rng: (seed ^ 0x2c1b3c6d) >>> 0 };
   for (let i = names.length - 1; i > 0; i--) {
-    const j = randInt(state, i + 1);
+    const j = randInt(naming, i + 1);
     [names[i], names[j]] = [names[j], names[i]];
   }
+  for (let i = 0; i < 35; i++) nextRand(state);
   // Dealt by a generator of their own, so the match's other draws fall as they did before teams had temperaments.
   const tempers = [...TEMPERS];
   const deal = { rng: (seed ^ 0x51ed270b) >>> 0 };

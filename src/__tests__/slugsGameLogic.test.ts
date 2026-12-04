@@ -490,7 +490,8 @@ describe('turns', () => {
   });
 
   it("does not hand the computer's choice to the human who plays next", () => {
-    const s = newGame(3, [{ name: 'A', control: 3 }, { name: 'B', control: 'human' }], 1);
+    // A seed whose computer does not win on its opening turn: on 3 its air strike kills the lone slug before the human plays.
+    const s = newGame(1, [{ name: 'A', control: 3 }, { name: 'B', control: 'human' }], 1);
     while (s.phase !== 'over' && !(s.teams[s.activeTeam].control === 'human' && s.phase === 'turn' && s.teams[0].weapon !== 'bazooka')) advance(s, idle);
     expect(s.phase).toBe('turn');
     expect(s.weapon).toBe(s.teams[1].weapon);
