@@ -88,6 +88,13 @@ describe('proxy method handling', () => {
     expect(init.body).toBe(JSON.stringify({ a: 1 }));
   });
 
+  it('marks an answer that came through the database, and only that', async () => {
+    const through = await handler(makeReq('roadmap', { method: 'PATCH', body: '{}' }));
+    expect(through.headers.get('X-Db-Proxy')).toBe('1');
+    const refused = await handler(makeReq('presence', { method: 'PATCH', body: '{}' }));
+    expect(refused.headers.get('X-Db-Proxy')).toBeNull();
+  });
+
   it('returns 413 for an oversized write body', async () => {
     const big = 'x'.repeat(1024 * 1024 + 10);
     const r = await handler(makeReq('roadmap', { method: 'PUT', body: big }));

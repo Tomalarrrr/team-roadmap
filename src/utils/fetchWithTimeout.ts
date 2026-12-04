@@ -9,6 +9,15 @@ export class TimeoutError extends Error {
   }
 }
 
+/** The headers arrived and the body did not. `response` is that answer, its body unread. */
+export class StalledBody extends TimeoutError {
+  readonly response: Response;
+  constructor(timeoutMs: number, response: Response) {
+    super(timeoutMs);
+    this.response = response;
+  }
+}
+
 const NO_BODY = new Set([101, 103, 204, 205, 304]);
 
 export async function fetchWithTimeout(
@@ -18,8 +27,10 @@ export async function fetchWithTimeout(
 ): Promise<Response> {
   const controller = new AbortController();
   let timer = setTimeout(() => controller.abort(), timeoutMs);
+  let answered: Response | null = null;
   try {
     const res = await fetch(input, { ...init, signal: controller.signal });
+    answered = res;
     // Chrome gives a 204 or 304 an empty body, and a Response with those
     // statuses cannot be rebuilt with one.
     if (!res.body || NO_BODY.has(res.status)) return res;
@@ -44,7 +55,7 @@ export async function fetchWithTimeout(
   } catch (err) {
     // Normalize the abort into a clearer error for callers/logs.
     if (err instanceof DOMException && err.name === 'AbortError') {
-      throw new TimeoutError(timeoutMs);
+      throw answered ? new StalledBody(timeoutMs, answered) : new TimeoutError(timeoutMs);
     }
     throw err;
   } finally {

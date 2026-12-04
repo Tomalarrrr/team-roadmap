@@ -133,6 +133,9 @@ export default async function handler(request: Request): Promise<Response> {
   const responseHeaders: Record<string, string> = {
     'Content-Type': 'application/json',
     'Cache-Control': 'no-store',
+    // Sent only once the database has answered, so a 2xx with this on it is a
+    // stored write even if the body never arrives. A filter's own page lacks it.
+    'X-Db-Proxy': '1',
   };
   const respEtag = upstream.headers.get('etag');
   if (respEtag) responseHeaders['ETag'] = respEtag;

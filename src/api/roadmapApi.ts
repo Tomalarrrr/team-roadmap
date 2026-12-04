@@ -28,7 +28,7 @@ import {
 } from '../utils/firebaseConversions';
 import { markFirebaseActivity } from '../firebase';
 import { answerOf } from './answer';
-import { fetchWithTimeout, jitter } from '../utils/fetchWithTimeout';
+import { fetchWithTimeout, jitter, StalledBody } from '../utils/fetchWithTimeout';
 
 export type Unsubscribe = () => void;
 
@@ -52,13 +52,20 @@ const KEEPALIVE_MAX_CHARS = 20_000;
 async function proxyWrite(method: 'PUT' | 'PATCH', path: string, value: unknown): Promise<void> {
   const url = `${PROXY_BASE}/${path.replace(/^\/+/, '')}`;
   const body = JSON.stringify(value);
-  const response = await fetchWithTimeout(url, {
-    method,
-    body,
-    // Lets a save finish after its tab is closed.
-    keepalive: body.length < KEEPALIVE_MAX_CHARS,
-    headers: { 'Content-Type': 'application/json' },
-  }, REQUEST_TIMEOUT_MS);
+  let response: Response;
+  try {
+    response = await fetchWithTimeout(url, {
+      method,
+      body,
+      // Lets a save finish after its tab is closed.
+      keepalive: body.length < KEEPALIVE_MAX_CHARS,
+      headers: { 'Content-Type': 'application/json' },
+    }, REQUEST_TIMEOUT_MS);
+  } catch (err) {
+    // The proxy answers a write only once the database has stored it.
+    if (err instanceof StalledBody && err.response.ok && err.response.headers.get('X-Db-Proxy') === '1') return;
+    throw err;
+  }
   await answerOf(response, `Proxy ${method} ${path}`);
 }
 

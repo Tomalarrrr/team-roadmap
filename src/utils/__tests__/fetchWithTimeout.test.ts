@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { fetchWithTimeout, TimeoutError, sleep, jitter } from '../fetchWithTimeout';
+import { fetchWithTimeout, StalledBody, TimeoutError, sleep, jitter } from '../fetchWithTimeout';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -90,6 +90,17 @@ describe('fetchWithTimeout', () => {
       expect(end).toBeUndefined();
       await vi.advanceTimersByTimeAsync(200);
       expect(end).toBeInstanceOf(TimeoutError);
+    });
+
+    it('says what the headers were', async () => {
+      vi.useFakeTimers();
+      vi.stubGlobal('fetch', sending([10, Infinity]));
+      const end = fetchWithTimeout('https://x/api', {}, 1000).catch((err: unknown) => err);
+      await vi.advanceTimersByTimeAsync(1100);
+      const err = (await end) as StalledBody;
+      expect(err).toBeInstanceOf(StalledBody);
+      expect(err).toBeInstanceOf(TimeoutError);
+      expect([err.response.status, err.response.headers.get('ETag')]).toEqual([206, 'tag']);
     });
 
     it('is not one that is only slow: each piece restarts the clock', async () => {

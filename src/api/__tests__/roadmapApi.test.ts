@@ -64,6 +64,20 @@ describe('a save', () => {
     await expect(save()).resolves.toBeUndefined();
   });
 
+  // The proxy answers a write only once the database has stored it.
+  it.each([
+    ['the proxy answered 200', 200, { 'X-Db-Proxy': '1' }, 'saved'],
+    ['a 200 came from something else', 200, {}, 'Request timed out after 12000ms'],
+    ['the proxy answered 500', 500, { 'X-Db-Proxy': '1' }, 'Request timed out after 12000ms'],
+  ])('whose answer stalls after its headers is saved only if %s', async (_, status, headers, outcome) => {
+    vi.stubGlobal('fetch', (_url: string, init: RequestInit) => Promise.resolve(new Response(new ReadableStream({
+      start(out) { init.signal!.addEventListener('abort', () => out.error(new DOMException('aborted', 'AbortError'))); },
+    }), { status, headers })));
+    const saved = updateProjectAtPath('p1', { title: 'x' }).then(() => 'saved', (err: Error) => err.message);
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(await saved).toBe(outcome);
+  });
+
   it('outlives its tab, unless it is too big for the browser to allow that', async () => {
     answer = () => Promise.resolve(new Response('{}'));
     await updateProjectAtPath('p1', { title: 'x' });
