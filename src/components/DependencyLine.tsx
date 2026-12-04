@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, useCallback, useRef, memo } from 'react';
 import { createPortal } from 'react-dom';
 import type { Project, Waypoint } from '../types';
 import { getBarDimensions } from '../utils/dateUtils';
-import { backwardDependencyCorners, heightForSize, projectAnchorY, SLOT_PITCH } from '../utils/capacity';
+import { backwardDependencyCorners, heightForSize, projectAnchorY } from '../utils/capacity';
 import styles from './DependencyLine.module.css';
 
 // Dependencies are drawn project-to-project. (Milestones are no longer surfaced
@@ -27,9 +27,9 @@ interface DependencyLineProps {
 }
 
 // Lane top padding (px) — matches Timeline's LANE_PADDING. A pill's top is this
-// plus one SLOT_PITCH per slot row above it; the per-pill *centre* is then derived
+// plus its packed pixel offset; the per-pill *centre* is then derived
 // from the real size via projectAnchorY, so arrows stay glued to each pill's mid.
-const BAR_VERTICAL_OFFSET = 16; // LANE_PADDING
+const BAR_VERTICAL_OFFSET = 8; // LANE_PADDING
 
 // Waypoints are stored in a zoom-independent and layout-independent format:
 // - x is stored as "days from timeline start" (not pixels)
@@ -154,10 +154,9 @@ export const DependencyLine = memo(function DependencyLine({
   waypoints,
   onUpdateWaypoints
 }: DependencyLineProps) {
-  // Top (px, within the lane) of a pill at a given slot offset: lane padding plus
-  // one SLOT_PITCH per slot row above it. Mirrors Timeline.getStackTopOffset.
+  // Top (px, within the lane) of a pill at a given offset. Mirrors Timeline.getStackTopOffset.
   const getStackTopOffset = useCallback((slotOffset: number): number => {
-    return BAR_VERTICAL_OFFSET + slotOffset * SLOT_PITCH;
+    return BAR_VERTICAL_OFFSET + slotOffset;
   }, []);
   const [showConfirm, setShowConfirm] = useState(false);
   const [isHovered, setIsHovered] = useState(false);

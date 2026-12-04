@@ -5,6 +5,7 @@ import styles from './PeriodMarker.module.css';
 
 interface PeriodMarkerLabelsProps {
   markers: PeriodMarker[];
+  rowOf: Map<string, number>;
   timelineStart: Date;
   dayWidth: number;
   isLocked: boolean;
@@ -13,28 +14,31 @@ interface PeriodMarkerLabelsProps {
 
 export function PeriodMarkerLabels({
   markers,
+  rowOf,
   timelineStart,
   dayWidth,
   isLocked,
   onContextMenu
 }: PeriodMarkerLabelsProps) {
-  // Left to right, so where two chips overlap the later one covers only the tail
-  // of the earlier one and both keep a visible part to hover.
+  // Each label spans its period in the header band; overlapping periods sit on
+  // separate rows (rowOf), so no label covers another.
   const chips = markers
     .filter(m => m.label)
-    .map(marker => ({
-      marker,
-      left: getBarDimensions(marker.startDate, marker.endDate, timelineStart, dayWidth).left
-    }))
-    .sort((a, b) => a.left - b.left);
+    .map(marker => ({ marker, ...getBarDimensions(marker.startDate, marker.endDate, timelineStart, dayWidth) }));
 
   return (
     <>
-      {chips.map(({ marker, left }) => (
+      {chips.map(({ marker, left, width }) => (
         <span
           key={marker.id}
           className={styles.label}
-          style={{ left }}
+          title={marker.label}
+          style={{
+            left,
+            width: Math.max(width - 2, 12),
+            top: `calc(var(--timeline-band-height) + var(--timeline-month-height) + ${2 + (rowOf.get(marker.id) ?? 0) * 20}px)`,
+            backgroundColor: MARKER_COLORS[marker.color].bg
+          }}
           onContextMenu={(e) => {
             if (isLocked) return;
             e.preventDefault();
@@ -42,7 +46,6 @@ export function PeriodMarkerLabels({
             onContextMenu(e, marker);
           }}
         >
-          <span className={styles.labelDot} style={{ backgroundColor: MARKER_COLORS[marker.color].dot }} />
           <span className={styles.labelText}>{marker.label}</span>
         </span>
       ))}

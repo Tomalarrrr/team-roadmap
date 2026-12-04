@@ -20,10 +20,7 @@ export type ProjectSize = 'full-time' | 'large' | 'medium' | 'small';
 export const CAPACITY = 4;
 
 // Slot cost equals the size's "value": Small 1, Medium 2, Large 3, Full Time 4.
-// Pixel heights follow the same scale but also absorb the inter-pill gaps (see
-// heightForSize), so a Medium spans exactly two stacked Smalls, a Large three,
-// and a Full Time all four — i.e. a Full Time alone fills a member's whole
-// 4-slot capacity band.
+// Pill heights (heightForSize) rise with size but are not proportional to it.
 export const SIZE_SLOTS: Record<ProjectSize, number> = {
   'full-time': 4,
   large: 3,
@@ -95,24 +92,6 @@ export function slotsFor(size: ProjectSize): number {
   return SIZE_SLOTS[size] ?? SIZE_SLOTS[DEFAULT_SIZE];
 }
 
-/** Pixels of pill height contributed per capacity slot — the unit that ties pill
- *  height to slot cost. A Small (1 slot) is exactly UNIT_HEIGHT: just tall enough
- *  for its single label line with tight, symmetric breathing room. Larger sizes
- *  are slots * UNIT_HEIGHT PLUS the internal gaps a Smalls-stack would span (see
- *  heightForSize) — Small 28 / Medium 62 / Large 96 / Full Time 130. */
-export const UNIT_HEIGHT = 28;
-
-/** Vertical gap (px) between stacked pills. Kept here as the single source of
- *  truth so the timeline and dependency-arrow geometry can't drift apart. */
-export const SLOT_GAP = 6;
-
-/** Vertical distance (px) from one slot row to the next: one slot plus the gap.
- *  A pill placed at slot offset N has its top at LANE_PADDING + N * SLOT_PITCH.
- *  Pills are positioned on this shared grid so a tall project (e.g. Full Time)
- *  occupies the SAME vertical band as the short projects stacked beside it at a
- *  non-overlapping time, instead of being pushed onto its own row below them. */
-export const SLOT_PITCH = UNIT_HEIGHT + SLOT_GAP;
-
 export const SIZE_LABELS: Record<ProjectSize, string> = {
   'full-time': 'Full Time',
   large: 'Large',
@@ -120,33 +99,78 @@ export const SIZE_LABELS: Record<ProjectSize, string> = {
   small: 'Small',
 };
 
-/**
- * Pill height in pixels for a size. A pill must fill the SAME vertical band that
- * the equivalent stack of Smalls spans on the slot grid — i.e. its slot heights
- * PLUS the gaps that would sit between those Smalls. A naive `slots * UNIT_HEIGHT`
- * omits those internal gaps, leaving a multi-slot pill short by (slots-1)*SLOT_GAP:
- * a Full Time (112px) ended up 18px shorter than the four Smalls (130px) stacked
- * beside it. Including the gaps makes Medium = 2 Smalls, Large = 3 Smalls, and
- * Full Time = 4 Smalls (and the whole 4-slot capacityFrame) exactly.
- *
- * Equivalently: (slots - 1) * SLOT_PITCH + UNIT_HEIGHT.
- * Small 28 / Medium 62 / Large 96 / Full Time 130 px.
- */
+const PILL_HEIGHTS: Record<ProjectSize, number> = {
+  small: 20,
+  medium: 32,
+  large: 46,
+  'full-time': 62,
+};
+
+/** Pill height in pixels. Still taller for a bigger project, but on a short
+ *  ramp rather than the slot cost, so a lane is only as tall as its work. */
 export function heightForSize(size: ProjectSize): number {
-  const slots = slotsFor(size);
-  return slots * UNIT_HEIGHT + (slots - 1) * SLOT_GAP;
+  return PILL_HEIGHTS[size] ?? PILL_HEIGHTS[DEFAULT_SIZE];
+}
+
+/** Vertical gap (px) between pills stacked in a lane. */
+export const PILL_GAP = 4;
+
+export interface PackItem {
+  id: string;
+  startDate: string;
+  endDate: string;
+  size?: ProjectSize;
+}
+
+/**
+ * Vertical offset (px) of every pill in one lane, keyed by project id. Pills pack
+ * in 2D: each takes the highest spot that clears every pill overlapping it in
+ * time, so a lane is only as tall as the work in it. Capacity is still counted
+ * in slots (the Timeline's over-allocation check); height does not stand for it.
+ */
+export function packPills(projects: PackItem[]): Map<string, number> {
+  const stacks = new Map<string, number>();
+  if (!projects || projects.length === 0) return stacks;
+
+  // Sort by start date, then end date, so earlier/shorter work settles first.
+  const sorted = [...projects].sort((a, b) => {
+    const startDiff = new Date(a.startDate).getTime() - new Date(b.startDate).getTime();
+    if (startDiff !== 0) return startDiff;
+    return new Date(a.endDate).getTime() - new Date(b.endDate).getTime();
+  });
+
+  const placed: { start: number; end: number; top: number; height: number }[] = [];
+
+  sorted.forEach((project) => {
+    const start = new Date(project.startDate).getTime();
+    const end = new Date(project.endDate).getTime();
+    const height = heightForSize(project.size ?? DEFAULT_SIZE);
+
+    // Pills overlapping this one in time (inclusive: ending the day another
+    // starts still counts). The pill takes the highest top that clears all of them.
+    const overlapping = placed.filter(q => q.start <= end && start <= q.end);
+    const candidates = [0, ...overlapping.map(q => q.top + q.height + PILL_GAP)].sort((a, b) => a - b);
+    // The last candidate sits below every overlapping pill, so find always succeeds.
+    const top = candidates.find(t => overlapping.every(q =>
+      t + height + PILL_GAP <= q.top || t >= q.top + q.height + PILL_GAP))!;
+
+    placed.push({ start, end, top, height });
+    stacks.set(project.id, top);
+  });
+
+  return stacks;
 }
 
 /**
  * Vertical centre (in lane-container pixels) of a project pill — the point a
  * dependency endpoint should anchor to.
  *
- * A pill's height scales with its slot cost (Small 28 / Medium 62 / Large 96 /
- * Full Time 130 px — see heightForSize), NOT a fixed value. Anchoring to a
+ * A pill's height depends on its size (Small 20 / Medium 32 / Large 46 /
+ * Full Time 62 px — see heightForSize), NOT a fixed value. Anchoring to a
  * constant half-height makes arrows attach off-centre: low on a Small pill
  * (effectively its bottom edge) and high on a Large/Full Time pill. The centre
  * must therefore be derived from each endpoint's own size. Unknown/missing sizes
- * fall back to Small via slotsFor, so this never produces NaN.
+ * fall back to Small via heightForSize, so this never produces NaN.
  */
 export function projectAnchorY(
   size: ProjectSize | undefined,
@@ -160,7 +184,7 @@ export function projectAnchorY(
  * Corners of a dependency line whose target starts to the left of where its
  * source ends. `from` is the source pill's end and `to` the target pill's start,
  * each at the pill's vertical centre. The line steps out past the source, runs
- * back through the gap beside the target (half a SLOT_GAP clear of it, on the
+ * back through the gap beside the target (half a PILL_GAP clear of it, on the
  * side facing the source, or beneath both pills when they share a row) and comes
  * in at the target's start.
  */
@@ -169,7 +193,7 @@ export function backwardDependencyCorners(
   to: { x: number; y: number; height: number },
   gap: number,
 ): Array<{ x: number; y: number }> {
-  const clear = SLOT_GAP / 2;
+  const clear = PILL_GAP / 2;
   const toHalf = to.height / 2;
   const sameRow = Math.abs(to.y - from.y) < toHalf + from.height / 2;
   const runY = sameRow

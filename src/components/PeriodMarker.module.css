@@ -9,58 +9,33 @@
   pointer-events: none;
 }
 
-/* Colored dotted fill laid over the timeline. Opacity is high enough that the
-   pattern reads on top of saturated project bars (not just empty gaps) while
-   the bars still show through underneath. */
+/* A light wash of the period's colour behind the lanes; the label sits in the
+   header band (PeriodMarkerLabels). */
 .band {
   position: absolute;
   inset: 0;
-  opacity: 0.72;
+  opacity: 0.45;
 }
 
-/* Label chips sit in one row at the very top of the board, above the lanes; the
-   first lane starts just below them (MARKER_LABEL_CLEARANCE in Timeline) so its
-   top pill and the chips never share space. */
 .label {
   position: absolute;
-  top: 4px;
   z-index: 2;
   display: flex;
   align-items: center;
-  gap: var(--space-1);
-  height: 18px;
-  max-width: 180px;
+  height: 17px;
   box-sizing: border-box;
   font-size: var(--text-sm);
-  font-weight: var(--fw-semibold);
+  font-weight: var(--fw-medium);
   color: #374151;
-  background: rgb(255, 255, 255);
-  box-shadow: 0 1px 3px rgba(var(--shadow-rgb), 0.12);
-  padding: 0 var(--space-2);
-  border-radius: var(--radius-sm);
+  padding: 0 6px;
+  border-radius: 3px;
   white-space: nowrap;
+  overflow: visible;
   cursor: context-menu;
 }
 
-/* Chips whose bands start close together overlap. Hovering one brings it in
-   front of its neighbours (and of the Today flag, z-index 5 in Timeline) and
-   shows its text in full. */
-.label:hover {
-  z-index: 6;
-  max-width: none;
-}
-
-.labelDot {
-  width: 6px;
-  height: 6px;
-  border-radius: var(--radius-xs);
-  flex-shrink: 0;
-}
-
 .labelText {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow: visible;
 }
 
 /* Hover zone for right-click context menu - covers full marker height */

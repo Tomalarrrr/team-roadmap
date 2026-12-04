@@ -149,11 +149,12 @@
      hand, against outliers at 0.02, 0.03 and 0.06 that had no reason to differ.
      (The vault dialog keeps its own wider, deliberately theatrical tracking.) */
   --tracking-caps: 0.05em;
-  /* Two-tier timeline header (FY/quarter band + month row). Shared by the
-     sidebar header and timeline header so the two columns stay aligned. */
-  --timeline-band-height: 22px;
-  --timeline-month-height: 30px;
-  --timeline-header-height: 52px;
+  /* Timeline header: quarter row + month row, then any period-label rows, which
+     Timeline adds by setting --timeline-header-height on its container. Shared by
+     the sidebar header and timeline header so the two columns stay aligned. */
+  --timeline-band-height: 20px;
+  --timeline-month-height: 22px;
+  --timeline-header-height: 42px;
   /* Left gutter inside a team lane: drag-handle box (18px) + its gap (8px).
      Reserved in BOTH locked and unlocked states so revealing the handle can
      never reflow the lane name, and used by anything that must align under

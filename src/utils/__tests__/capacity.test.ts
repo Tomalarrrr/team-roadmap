@@ -13,6 +13,7 @@ import {
   capacityOfMember,
   capacityByOwner,
   isCapacityExempt,
+  packPills,
   type CapacityItem,
 } from '../capacity';
 
@@ -386,5 +387,58 @@ describe('availabilityLabel', () => {
 
   it('says so when someone is full or over for the whole look-ahead', () => {
     expect(availabilityLabel([item('a', '2026-09-01', '2027-12-31', 'large')], today, 2, 7)).toBe('No slot free in 26 weeks');
+  });
+});
+
+describe('packPills (vertical offset of each pill in a lane)', () => {
+  // Heights: Small 20, Medium 32, Large 46, Full Time 62; gap 4.
+  const p = (id: string, startDate: string, endDate: string, size: CapacityItem['size']) =>
+    ({ id, startDate, endDate, size });
+
+  it('puts pills that never overlap in time on the top row, whatever their size', () => {
+    const tops = packPills([
+      p('a', '2026-01-01', '2026-01-31', 'full-time'),
+      p('b', '2026-02-01', '2026-02-28', 'small'),
+    ]);
+    expect(tops.get('a')).toBe(0);
+    expect(tops.get('b')).toBe(0);
+  });
+
+  it('stacks an overlapping pill one height plus the gap below', () => {
+    const tops = packPills([
+      p('a', '2026-01-01', '2026-03-31', 'large'),
+      p('b', '2026-02-01', '2026-04-30', 'small'),
+    ]);
+    expect(tops.get('b')).toBe(46 + 4);
+  });
+
+  it('counts a pill ending the day another starts as overlapping', () => {
+    const tops = packPills([
+      p('a', '2026-01-01', '2026-01-31', 'small'),
+      p('b', '2026-01-31', '2026-02-28', 'small'),
+    ]);
+    expect(tops.get('b')).toBe(24);
+  });
+
+  it('moves a later pill up into room that a finished pill left', () => {
+    const tops = packPills([
+      p('a', '2026-01-01', '2026-03-31', 'large'),
+      p('b', '2026-02-01', '2026-04-30', 'small'),
+      p('c', '2026-04-05', '2026-05-31', 'small'),
+    ]);
+    // c overlaps only b (at 50), so it takes the top row that a has left.
+    expect(tops.get('c')).toBe(0);
+  });
+
+  it('drops a pill below every pill it overlaps when no gap between them fits it', () => {
+    const tops = packPills([
+      p('a', '2026-01-01', '2026-06-30', 'small'),     // 0..20
+      p('b', '2026-01-05', '2026-02-15', 'medium'),    // 24..56
+      p('c', '2026-03-01', '2026-04-30', 'full-time'), // b has ended: 24..86
+      p('d', '2026-03-10', '2026-03-20', 'small'),     // overlaps a and c
+    ]);
+    expect(tops.get('b')).toBe(24);
+    expect(tops.get('c')).toBe(24);
+    expect(tops.get('d')).toBe(90);
   });
 });

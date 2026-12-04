@@ -14,7 +14,7 @@ import {
 import { STATUS_COLORS, getStatusNameByHex, normalizeStatusColor, isOnHold } from '../utils/statusColors';
 import { completionOf, describeSlip, displayColorOf, slipDays, statusTextOf } from '../utils/completion';
 import { useBoardRules } from '../utils/boardSettings';
-import { heightForSize, DEFAULT_SIZE, UNIT_HEIGHT } from '../utils/capacity';
+import { heightForSize, DEFAULT_SIZE } from '../utils/capacity';
 import { parseISO, differenceInDays } from 'date-fns';
 import styles from './ProjectBar.module.css';
 
@@ -192,7 +192,7 @@ export function ProjectBar({
   const isPast = completion === 'assumed';
   const displayColor = displayColorOf(project, today, graceDays);
 
-  // The badge has room for one short word; the tooltip carries the full wording.
+  // One short word for the accessible name; the tooltip carries the full wording.
   const statusLabel = completion === 'assumed' ? 'Assumed'
     : completion === 'overdue' ? 'Overdue'
     : getStatusNameByHex(project.statusColor);
@@ -203,44 +203,16 @@ export function ProjectBar({
   // dim the pill to signal it isn't counted (only while still active — a past pill
   // already renders as "Complete"). The hover tooltip spells out why.
   const onHold = isOnHold(project.statusColor) && !isPast;
-  // Show the status badge (top-right) whenever the bar is wide enough to read.
-  const showStatusBadge = !dragMode && !externalDragging && width > 120 && statusLabel;
-  const showOverAllocBadge = isOverAllocated && !dragMode && !externalDragging;
-  // Only show the date range when the pill is wide enough to fit it. Below this,
-  // overflow-clipping the dates would leave an orphaned "•" separator (e.g.
-  // "hegfjwer •"). The dates stay available in the hover tooltip + aria-label.
-  const showDates = width > 132;
 
-  // Reserve right-hand space inside the pill so the centred label/dates never run
-  // underneath the corner badges. The badges are absolutely positioned and the
-  // dates are flex-shrink:0, so without this they slide under the transparent
-  // status tag — visible as "10 DecON TRACK" on medium-width pills. A right margin
-  // on the overflow-hidden content clips it before the badge (robust even when the
-  // dates can't shrink) while leaving the whole pill as a click/drag target.
-  // Widths: status tag ≈ 55px at right:14 (or right:32 when shifted past the
-  // over-alloc "!"); the "!" marker is 17px at right:7. +5px clearance to the badge.
-  const contentMarginRight = showStatusBadge
-    ? (isOverAllocated ? 80 : 58)
-    : showOverAllocBadge
-      ? 18
-      : 0;
-
-  // Build the accessible name from the same pieces shown on the pill, in the
-  // same visual order (status → title → dates) and with the same date
-  // separator. This keeps the visible text a subset of the accessible name so
-  // we satisfy WCAG 2.5.3 (Label in Name) — speech-input users can activate the
-  // bar by saying what they see. The status word is only included when the
-  // badge is actually rendered, so the two never drift apart.
-  // Space-joined (not comma-joined) and in the same visual order as the pill,
-  // so the rendered text — "{status} {title} {start} - {end}" — appears verbatim
-  // and contiguously inside the name. The decorative "•" separator and the
-  // over-capacity "!" badge are aria-hidden in the markup so they don't inject
-  // characters/words that aren't here. Over-capacity is surfaced as a suffix.
+  // The pill shows only its title; dates, status and the capacity warning live
+  // in the hover card. The accessible name starts with the visible title (WCAG
+  // 2.5.3, Label in Name) and carries the rest after it, so a screen reader
+  // still hears what sighted users get on hover.
   const accessibleName = [
-    showStatusBadge ? statusLabel : null,
     project.title,
     `${formatShortDate(project.startDate)} - ${formatShortDate(project.endDate)}`,
-    showOverAllocBadge ? 'over capacity' : null,
+    statusLabel,
+    isOverAllocated ? 'over capacity' : null,
   ]
     .filter(Boolean)
     .join(' ');
@@ -481,9 +453,8 @@ export function ProjectBar({
   const projectBarHeight = heightForSize(project.size ?? DEFAULT_SIZE);
 
   // Use stackTopOffset if provided, otherwise fall back. Timeline should always
-  // provide it; this is a safety net. stackIndex is the pill's slot offset, so the
-  // fallback matches Timeline.getStackTopOffset exactly:
-  //   LANE_PADDING (16) + slotOffset * SLOT_PITCH (UNIT_HEIGHT + 6 = 34).
+  // provide it; this is a safety net. stackIndex is the pill's packed offset in
+  // pixels, so the fallback matches Timeline.getStackTopOffset: LANE_PADDING (8) + offset.
   const topPosition = useMemo(() => {
     if (stackTopOffset !== undefined) {
       return stackTopOffset;
@@ -492,7 +463,7 @@ export function ProjectBar({
     if (import.meta.env.DEV) {
       console.warn('[ProjectBar] stackTopOffset not provided, using fallback calculation. This may cause positioning issues with variable-height projects.');
     }
-    return 16 + stackIndex * (UNIT_HEIGHT + 6);
+    return 8 + stackIndex;
   }, [stackTopOffset, stackIndex]);
 
   // Keyboard handler for accessibility
@@ -717,29 +688,6 @@ export function ProjectBar({
         />
       )}
 
-      {/* Status badge */}
-      {showStatusBadge && (
-        <span
-          className={`${styles.statusBadge}${isOverAllocated ? ` ${styles.statusBadgeShifted}` : ''}`}
-        >
-          {statusLabel}
-        </span>
-      )}
-
-      {/* Over-allocation marker — a single clean "!" on the pill that tips its
-          owner past their capacity. Always shown (even on narrow pills) so the
-          warning is never hidden; suppressed only during an active drag/resize. */}
-      {showOverAllocBadge && (
-        <span
-          className={styles.overAllocBadge}
-          // The "!" is drawn via CSS (::before) and the meaning is surfaced in the
-          // pill's accessible name as the "over capacity" suffix, so this stays out
-          // of the visible-text match for WCAG 2.5.3. Keep the title for the tooltip.
-          aria-hidden="true"
-          title="Over capacity: this pushes the owner past their slots in this period"
-        />
-      )}
-
       {/* Drag area — single click selects, double-click opens edit */}
       <div
         className={styles.dragArea}
@@ -784,24 +732,10 @@ export function ProjectBar({
           onEdit();
         }}
       >
-        <div className={styles.projectContent} style={{ marginRight: contentMarginRight }}>
+        <div className={styles.projectContent}>
           <span className={styles.projectTitle}>
             {project.title}
           </span>
-          {/* Whitespace text node: keeps the title and dates as separate "words"
-              in the pill's visible text. Without it "Small A" + "13 Jul" fuse into
-              "Small A13 Jul" once the decorative "•"/"-" are stripped, which breaks
-              the visible-text-in-accessible-name match (WCAG 2.5.3). Flex layout
-              ignores whitespace-only nodes, so this is visually invisible. */}
-          {' '}
-          {showDates && (
-            <span className={styles.projectMeta}>
-              <span className={styles.projectSeparator} aria-hidden="true" />
-              <span className={styles.projectDates}>
-                {formatShortDate(project.startDate)} - {formatShortDate(project.endDate)}
-              </span>
-            </span>
-          )}
         </div>
       </div>
 
@@ -844,6 +778,9 @@ export function ProjectBar({
           )}
           {project.tags && project.tags.length > 0 && (
             <div className={styles.tooltipTags}>{project.tags.join(' \u00B7 ')}</div>
+          )}
+          {isOverAllocated && (
+            <div className={styles.tooltipOverCap}>Over capacity: pushes the owner past their slots in this period</div>
           )}
           {onHold && (
             <div className={styles.tooltipOnHold}>On hold {'\u2014'} not counted toward capacity</div>

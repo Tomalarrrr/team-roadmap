@@ -44,7 +44,6 @@ export function PeriodMarker({
   );
 
   const colors = MARKER_COLORS[marker.color];
-  const dotPattern = `radial-gradient(circle, ${colors.dot} 1.4px, transparent 1.4px)`;
 
   // Tooltip state — rendered via portal to escape z-index stacking context
   const [showTooltip, setShowTooltip] = useState(false);
@@ -101,14 +100,10 @@ export function PeriodMarker({
       }}
       aria-label={marker.label || `${marker.color} period marker: ${marker.startDate} to ${marker.endDate}`}
     >
-      {/* Translucent colored fill */}
+      {/* Light wash of the period's colour */}
       <div
         className={styles.band}
-        style={{
-          backgroundColor: colors.bg,
-          backgroundImage: dotPattern,
-          backgroundSize: '6px 6px'
-        }}
+        style={{ backgroundColor: colors.bg }}
       />
 
       {/* Hover zone for tooltip and right-click */}
