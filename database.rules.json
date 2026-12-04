@@ -15,6 +15,8 @@
           "size": { ".validate": "newData.isString() && (newData.val() == 'full-time' || newData.val() == 'large' || newData.val() == 'medium' || newData.val() == 'small')" },
           "epr": { ".validate": "newData.isBoolean()" },
           "programme": { ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 50" },
+          "areaUrl": { ".validate": "newData.isString() && newData.val().length <= 2000 && newData.val().matches(/^https:\\/\\/.+$/)" },
+          "requestUrl": { ".validate": "newData.isString() && newData.val().length <= 2000 && newData.val().matches(/^https:\\/\\/.+$/)" },
           "baselineEndDate": { ".validate": "newData.isString() && newData.val().matches(/^\\d{4}-\\d{2}-\\d{2}$/)" },
           "statusSetOn": { ".validate": "newData.isString() && newData.val().matches(/^\\d{4}-\\d{2}-\\d{2}$/)" },
           "tags": {
@@ -466,11 +468,11 @@
         "s": {
           "$seat": {
             ".write": "newData.exists()",
-            ".validate": "($seat == 'a' || $seat == 'b' || $seat == 'c' || $seat == 'd' || $seat == 'e' || $seat == 'f') && newData.hasChildren(['seq', 'at', 'game', 'k', 'n', 'in']) && (!data.exists() || root.child('slugs').child($code).child('m').child('status').val() != 'playing' || data.child('game').val() != root.child('slugs').child($code).child('m').child('game').val() || (newData.child('game').val() == data.child('game').val() && newData.child('k').val() >= data.child('k').val() && (!newData.hasChild('base') || newData.child('base').val() == data.child('seq').val()) && ((newData.child('n').val() == data.child('n').val() && newData.child('in').val().beginsWith(data.child('in').val()) && newData.child('prev').val() == data.child('prev').val()) || (newData.child('n').val() == data.child('n').val() + 1 && newData.child('prev').val() == data.child('in').val())))) && (!root.child('slugs').child($code).child('m').child('out').hasChild($seat) || newData.child('game').val() != root.child('slugs').child($code).child('m').child('game').val() || newData.child('k').val() <= root.child('slugs').child($code).child('m').child('out').child($seat).val()) && (newData.child('n').val() == 0 || newData.hasChild('prev'))",
-            "seq": { ".validate": "newData.isNumber()" },
+            ".validate": "($seat == 'a' || $seat == 'b' || $seat == 'c' || $seat == 'd' || $seat == 'e' || $seat == 'f') && newData.hasChildren(['seq', 'at', 'game', 'k', 'n', 'in']) && (!data.exists() || root.child('slugs').child($code).child('m').child('status').val() != 'playing' || data.child('game').val() != root.child('slugs').child($code).child('m').child('game').val() || (newData.child('game').val() == data.child('game').val() && newData.child('k').val() >= data.child('k').val() && newData.child('base').val() == data.child('seq').val() && ((newData.child('n').val() == data.child('n').val() && newData.child('in').val().beginsWith(data.child('in').val()) && newData.child('prev').val() == data.child('prev').val()) || (newData.child('n').val() == data.child('n').val() + 1 && newData.child('prev').val() == data.child('in').val() && root.child('slugs').child($code).child('h').child('g' + data.child('game').val()).child($seat).child('c' + data.child('n').val()).val() == data.child('in').val())))) && newData.child('game').val() <= root.child('slugs').child($code).child('m').child('game').val() && (root.child('slugs').child($code).child('m').child('status').val() != 'playing' || newData.child('game').val() != root.child('slugs').child($code).child('m').child('game').val() || (data.child('game').val() == newData.child('game').val() ? newData.child('k').val() <= data.child('k').val() + 20000 + (now - data.child('at').val()) / 10 : (newData.child('k').val() <= 20000 && newData.child('n').val() == 0))) && (!root.child('slugs').child($code).child('m').child('out').hasChild($seat) || newData.child('game').val() != root.child('slugs').child($code).child('m').child('game').val() || newData.child('k').val() <= root.child('slugs').child($code).child('m').child('out').child($seat).val()) && (newData.child('n').val() == 0 || newData.hasChild('prev'))",
+            "seq": { ".validate": "newData.isNumber() && newData.val() % 1 == 0" },
             "at": { ".validate": "newData.val() == now" },
             "game": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() % 1 == 0" },
-            "k": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() % 1 == 0" },
+            "k": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() % 1 == 0 && newData.val() <= 10000000" },
             "n": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() % 1 == 0 && newData.val() <= 1000" },
             "in": { ".validate": "newData.isString() && newData.val().length <= 4096 && newData.val().matches(/^([0-9a-z]{1,5}(K[0-9A-Za-z_-]|[JFRHBSX]|W[0-9a-zA-Z]|U[0-9a-z]|G[0-9a-z]|T[0-9a-z]{6}))*$/)" },
             "prev": { ".validate": "newData.isString() && newData.val().length <= 4096 && newData.val().matches(/^([0-9a-z]{1,5}(K[0-9A-Za-z_-]|[JFRHBSX]|W[0-9a-zA-Z]|U[0-9a-z]|G[0-9a-z]|T[0-9a-z]{6}))*$/)" },
@@ -486,7 +488,7 @@
               ".validate": "($seat == 'a' || $seat == 'b' || $seat == 'c' || $seat == 'd' || $seat == 'e' || $seat == 'f')",
               "$c": {
                 ".write": "newData.exists() && root.child('slugs').child($code).child('m').child('status').val() == 'playing'",
-                ".validate": "$c.matches(/^c[0-9]{1,3}$/) && newData.isString() && newData.val().length <= 4096 && newData.val().matches(/^([0-9a-z]{1,5}(K[0-9A-Za-z_-]|[JFRHBSX]|W[0-9a-zA-Z]|U[0-9a-z]|G[0-9a-z]|T[0-9a-z]{6}))*$/) && (!data.exists() || newData.val() == data.val())"
+                ".validate": "$c.matches(/^c[0-9]{1,3}$/) && newData.isString() && newData.val().length <= 4096 && newData.val().matches(/^([0-9a-z]{1,5}(K[0-9A-Za-z_-]|[JFRHBSX]|W[0-9a-zA-Z]|U[0-9a-z]|G[0-9a-z]|T[0-9a-z]{6}))*$/) && ((data.exists() && newData.val() == data.val()) || ($g == 'g' + root.child('slugs').child($code).child('m').child('game').val() && root.child('slugs').child($code).child('s').child($seat).child('game').val() == root.child('slugs').child($code).child('m').child('game').val() && $c == 'c' + root.child('slugs').child($code).child('s').child($seat).child('n').val() && newData.val() == root.child('slugs').child($code).child('s').child($seat).child('in').val()))"
               }
             }
           }

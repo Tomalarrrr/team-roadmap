@@ -32,13 +32,18 @@ export const projectSchema = z.object({
     scores: z.record(z.string(), z.number().min(0).max(3)),
     total: z.number().min(0).max(21),
   }).optional(),
-  // EPR programme flag. Optional (absent = no) so legacy projects validate;
-  // must be declared here or Zod would strip it on load.
+  // Old EPR flag, now the EPR tag (see utils/projectTags.ts). Kept on the
+  // loaded project so its next save from the form clears it.
   epr: z.boolean().optional(),
-  // Category tags. Optional for the same two reasons as `epr`. Firebase drops
-  // an empty array, so a project with its last tag removed reads back absent.
+  // Category tags. Optional so legacy projects validate; must be declared here
+  // or Zod would strip it on load. Firebase drops an empty array, so a project
+  // with its last tag removed reads back absent.
   tags: z.array(z.string().max(50)).max(20).optional(),
   programme: z.string().min(1).max(50).optional(),
+  // SharePoint links. Not checked for https here: one bad link must not stop
+  // the board loading, and openableLink guards every place one is opened.
+  areaUrl: z.string().max(2000).optional(),
+  requestUrl: z.string().max(2000).optional(),
   baselineEndDate: dateStringSchema.optional(),
   statusSetOn: dateStringSchema.optional(),
   milestones: z.array(milestoneSchema).max(100).default([]),

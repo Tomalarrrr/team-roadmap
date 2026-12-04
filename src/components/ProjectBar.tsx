@@ -14,6 +14,7 @@ import {
 import { STATUS_COLORS, getStatusNameByHex, normalizeStatusColor, isOnHold } from '../utils/statusColors';
 import { completionOf, describeSlip, displayColorOf, slipDays, statusTextOf } from '../utils/completion';
 import { useBoardRules } from '../utils/boardSettings';
+import { linkMenuItems } from '../utils/projectLinks';
 import { heightForSize, DEFAULT_SIZE } from '../utils/capacity';
 import { parseISO, differenceInDays } from 'date-fns';
 import styles from './ProjectBar.module.css';
@@ -90,20 +91,24 @@ export function ProjectBar({
   // Context menu state
   const contextMenu = useContextMenu();
 
-  // Context menu items configuration - only Copy when locked
+  // Context menu items configuration - only links and Copy when locked
   const menuItems: ContextMenuItem[] = useMemo(() => {
+    // The SharePoint links open from here whether or not the board is locked:
+    // a locked board can't open the edit form, so this is how viewers reach them.
+    const links = linkMenuItems({ areaUrl: project.areaUrl, requestUrl: project.requestUrl });
     if (isLocked) {
       // Only show Copy option when locked (non-destructive action)
-      return onCopy ? [{
+      return [...links, ...(onCopy ? [{
         id: 'copy',
         label: 'Copy project',
         onClick: onCopy
-      }] : [];
+      }] : [])];
     }
     // Status is the edit made most often, so it is one click here instead of a
     // trip through the form.
     const currentStatus = normalizeStatusColor(project.statusColor);
     return [
+      ...links,
       {
         id: 'edit',
         label: 'Edit project',
@@ -131,7 +136,7 @@ export function ProjectBar({
         variant: 'danger' as const
       }
     ];
-  }, [onEdit, onCopy, onDelete, onUpdate, isLocked, project.statusColor]);
+  }, [onEdit, onCopy, onDelete, onUpdate, isLocked, project.statusColor, project.areaUrl, project.requestUrl]);
 
   // Dependency creation context
   const { state: depState, startCreation, completeCreation } = useDependencyCreation();

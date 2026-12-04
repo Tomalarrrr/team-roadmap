@@ -588,7 +588,7 @@ export function projectsToCSV(projects: Project[], today: string, graceDays: num
   // same completion wording as the board, so an assumed completion is never
   // exported as a confirmed one. A project with no first planned end date
   // leaves that cell empty.
-  const headers = ['Title', 'Owner', 'Programme', 'Start Date', 'End Date', 'First Planned End', 'Status', 'Status Set On', 'Size', 'EPR', 'Tags', 'Milestones Count'];
+  const headers = ['Title', 'Owner', 'Programme', 'Start Date', 'End Date', 'First Planned End', 'Status', 'Status Set On', 'Size', 'Tags', 'Milestones Count', 'SharePoint Area', 'SharePoint Request'];
   const rows = projects.map(p => [
     escapeCSV(p.title),
     escapeCSV(p.owner),
@@ -599,9 +599,10 @@ export function projectsToCSV(projects: Project[], today: string, graceDays: num
     escapeCSV(statusTextOf(p, today, graceDays) ?? p.statusColor),
     p.statusSetOn ?? '',
     escapeCSV(SIZE_LABELS[p.size ?? DEFAULT_SIZE]),
-    p.epr === true ? 'Yes' : 'No',
     escapeCSV((p.tags ?? []).join('; ')),
-    p.milestones?.length ?? 0
+    p.milestones?.length ?? 0,
+    escapeCSV(p.areaUrl ?? ''),
+    escapeCSV(p.requestUrl ?? '')
   ]);
 
   return [headers.join(','), ...rows.map(r => r.join(','))].join('\n');

@@ -66,7 +66,7 @@ describe('ProjectWizard tags', () => {
     return {
       tagInput: container.querySelector('#pw-tag') as HTMLInputElement,
       save: () => {
-        const button = [...container!.querySelectorAll('button')].find(b => b.textContent === 'Save changes')!;
+        const button = [...container!.querySelectorAll('button')].find(b => b.textContent === 'Save')!;
         return act(async () => { button.click(); });
       },
     };

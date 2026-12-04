@@ -92,7 +92,8 @@ export function Modal({ isOpen, onClose, title, wide, children }: ModalProps) {
 
     // Focus first focusable element or modal itself
     requestAnimationFrame(() => {
-      if (modalRef.current) {
+      // A field that took focus itself (autoFocus on a form's first box) keeps it.
+      if (modalRef.current && !modalRef.current.contains(document.activeElement)) {
         const firstFocusable = modalRef.current.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
         if (firstFocusable) {
           firstFocusable.focus();

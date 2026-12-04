@@ -31,9 +31,9 @@ function makeProject(overrides: Partial<Project> & { id: string }): Project {
 }
 
 const projects: Project[] = [
-  makeProject({ id: 'alpha', title: 'Alpha Portal', owner: 'Amy', size: 'small', epr: true, tags: ['Clinical', 'Infrastructure'] }),
+  makeProject({ id: 'alpha', title: 'Alpha Portal', owner: 'Amy', size: 'small', tags: ['Clinical', 'Infrastructure'] }),
   makeProject({ id: 'beta', title: 'Beta Migration', owner: 'Ben', size: 'large', tags: ['Infrastructure'] }),
-  makeProject({ id: 'gamma', title: 'Gamma Rollout', owner: 'Amy', size: 'medium', epr: false, tags: [] }),
+  makeProject({ id: 'gamma', title: 'Gamma Rollout', owner: 'Amy', size: 'medium', tags: [] }),
   // Legacy record: no size field at all.
   makeProject({ id: 'delta', title: 'Delta Review', owner: 'Cat', size: undefined as never }),
 ];
@@ -62,21 +62,6 @@ describe('filterProjects', () => {
     expect(result.map(p => p.id)).toEqual(['beta', 'gamma']);
   });
 
-  it("'yes' keeps only epr === true", () => {
-    const result = filterProjects(projects, { ...INITIAL_FILTERS, epr: ['yes'] }, getStatus, TODAY);
-    expect(result.map(p => p.id)).toEqual(['alpha']);
-  });
-
-  it("'no' keeps everything not flagged — epr false AND epr absent", () => {
-    const result = filterProjects(projects, { ...INITIAL_FILTERS, epr: ['no'] }, getStatus, TODAY);
-    expect(result.map(p => p.id)).toEqual(['beta', 'gamma', 'delta']);
-  });
-
-  it('selecting both EPR chips matches every project', () => {
-    const result = filterProjects(projects, { ...INITIAL_FILTERS, epr: ['yes', 'no'] }, getStatus, TODAY);
-    expect(result.map(p => p.id)).toEqual(projects.map(p => p.id));
-  });
-
   it('a tag filter keeps projects carrying any selected tag', () => {
     expect(filterProjects(projects, { ...INITIAL_FILTERS, tags: ['Clinical'] }, getStatus, TODAY).map(p => p.id)).toEqual(['alpha']);
     expect(filterProjects(projects, { ...INITIAL_FILTERS, tags: ['Infrastructure'] }, getStatus, TODAY).map(p => p.id)).toEqual(['alpha', 'beta']);
@@ -102,7 +87,7 @@ describe('filterProjects', () => {
   it('dimensions AND together', () => {
     const result = filterProjects(
       projects,
-      { ...INITIAL_FILTERS, owners: ['Amy'], sizes: ['small', 'medium'], epr: ['yes'] },
+      { ...INITIAL_FILTERS, owners: ['Amy'], sizes: ['small', 'medium'], tags: ['Clinical'] },
       getStatus,
       TODAY,
     );
@@ -156,17 +141,14 @@ describe('active filter counting', () => {
       owners: ['Amy', 'Ben'],
       sizes: ['large'],
       statuses: ['at-risk'],
-      epr: ['yes'],
-      tags: ['Clinical'],
+      tags: ['Clinical', 'EPR'],
       timeframes: ['current'],
     })).toBe(7);
-    // Both EPR chips count as two selections, matching the other dimensions.
-    expect(countActiveFilters({ ...INITIAL_FILTERS, epr: ['yes', 'no'] })).toBe(2);
   });
 
   it('hasActiveFilters mirrors the count', () => {
     expect(hasActiveFilters(INITIAL_FILTERS)).toBe(false);
-    expect(hasActiveFilters({ ...INITIAL_FILTERS, epr: ['no'] })).toBe(true);
+    expect(hasActiveFilters({ ...INITIAL_FILTERS, tags: ['EPR'] })).toBe(true);
   });
 });
 
@@ -183,7 +165,6 @@ describe('parseStoredFilters', () => {
       owners: ['Amy'],
       sizes: ['large', 'bogus'],
       statuses: ['at-risk', 'not-a-status'],
-      epr: ['no', 'maybe'],
       tags: ['Clinical', 7],
       timeframes: ['current', 'someday'],
     });
@@ -192,15 +173,16 @@ describe('parseStoredFilters', () => {
       owners: ['Amy'],
       sizes: ['large'],
       statuses: ['at-risk'],
-      epr: ['no'],
       tags: ['Clinical'],
       timeframes: ['current'],
     });
   });
 
-  it('migrates the legacy boolean epr flag', () => {
-    expect(parseStoredFilters({ epr: true }).epr).toEqual(['yes']);
-    expect(parseStoredFilters({ epr: false }).epr).toEqual([]);
+  it('carries a saved EPR filter over to the EPR tag, in either old shape', () => {
+    expect(parseStoredFilters({ epr: true }).tags).toEqual(['EPR']);
+    expect(parseStoredFilters({ epr: ['yes'], tags: ['Clinical'] }).tags).toEqual(['Clinical', 'EPR']);
+    expect(parseStoredFilters({ epr: ['yes', 'no'], tags: ['EPR'] }).tags).toEqual(['EPR']);
+    expect(parseStoredFilters({ epr: ['yes'] })).not.toHaveProperty('epr');
   });
 
   it('migrates the legacy single-select status shape', () => {
@@ -210,10 +192,11 @@ describe('parseStoredFilters', () => {
     expect(parseStoredFilters({ dateRange: { start: 'a', end: 'b' } })).toEqual(INITIAL_FILTERS);
   });
 
-  it('ignores epr values that are neither a valid array nor the legacy boolean', () => {
-    expect(parseStoredFilters({ epr: 'true' }).epr).toEqual([]);
-    expect(parseStoredFilters({ epr: 1 }).epr).toEqual([]);
-    expect(parseStoredFilters({ epr: ['nonsense'] }).epr).toEqual([]);
+  it('drops a saved Non-EPR filter, which has no tag form, and anything else under epr', () => {
+    expect(parseStoredFilters({ epr: ['no'] })).toEqual(INITIAL_FILTERS);
+    expect(parseStoredFilters({ epr: false })).toEqual(INITIAL_FILTERS);
+    expect(parseStoredFilters({ epr: 'true' })).toEqual(INITIAL_FILTERS);
+    expect(parseStoredFilters({ epr: ['nonsense'] })).toEqual(INITIAL_FILTERS);
   });
 });
 

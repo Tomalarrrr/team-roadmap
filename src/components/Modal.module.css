@@ -40,8 +40,20 @@
   transform: translateZ(0);
 }
 
+/* The project popup: wider than a plain form, and no rule under the title,
+   so the dialog reads as one surface. */
 .wide {
-  max-width: 960px;
+  max-width: 640px;
+}
+
+.wide .header {
+  padding: 18px var(--space-6) 0;
+  border-bottom: 0;
+}
+
+/* The top padding leaves room for the first field's label on its border. */
+.wide .content {
+  padding: 14px var(--space-6) 16px;
 }
 
 @keyframes modalSlideIn {

@@ -402,11 +402,14 @@ export async function startMatch(code: string, sessionId: string, seed: number):
 
 /**
  * Record how game `game` ended. Every client calls this with the same winner,
- * read from its own state; the game check lets only the first one land.
+ * read from its own state; the game check lets only the first one land. `out`
+ * is who that state had handed to the computer: one that missed a hand-over
+ * played a different match, and its winner is not recorded.
  */
-export async function recordResult(code: string, game: number, winner: Seat | 'draw'): Promise<void> {
+export async function recordResult(code: string, game: number, winner: Seat | 'draw', out?: SlugsMatch['out']): Promise<void> {
   await transact<SlugsMatch>(matchPath(code), (current) => {
     if (!current || current.status !== 'playing' || current.game !== game) return undefined;
+    if (out && SEATS.some((seat) => current.out?.[seat] !== out[seat])) return undefined;
     return { ...current, status: 'finished', winner };
   });
 }
@@ -422,11 +425,15 @@ const VACATE_TRIES = 3;
  * on and the computer plays the seat from the tick after its last promise: `k`
  * as the caller last read it, or the room's own where that is further on.
  * Once no person is left playing, nobody is there to see the end and the room goes.
+ *
+ * With `game`, only a seat in that game while it is played: what is decided
+ * from a read of the room must not act on a game that has ended since.
  */
-export async function vacateSeat(code: string, seat: Seat, k: number): Promise<void> {
+export async function vacateSeat(code: string, seat: Seat, k: number, game?: number): Promise<void> {
+  const seen: { playing?: number } = game === undefined ? {} : { playing: game };
   for (let attempt = 1; ; attempt++) {
     try {
-      await vacateOnce(code, seat, k);
+      await vacateOnce(code, seat, k, seen);
       return;
     } catch (err) {
       if (attempt === VACATE_TRIES) throw err;
@@ -434,19 +441,25 @@ export async function vacateSeat(code: string, seat: Seat, k: number): Promise<v
   }
 }
 
-async function vacateOnce(code: string, seat: Seat, k: number): Promise<void> {
+/** `seen.playing` is the game it was first found in, kept between tries: one whose answer was lost may have ended it. */
+async function vacateOnce(code: string, seat: Seat, k: number, seen: { playing?: number }): Promise<void> {
   const stored = await overLanes((lane) => proxyGet<SlugsSeatState>(`${roomPath(code)}/s/${seat}`, LIVE_TIMEOUT_MS, lane));
   let empty = false;
   await transact<SlugsMatch>(matchPath(code), (current) => {
     empty = false;
     if (!current || !current.players[seat]) return undefined;
+    if (seen.playing !== undefined && (current.status !== 'playing' || current.game !== seen.playing)) return undefined;
     if (current.status === 'playing') {
+      seen.playing = current.game;
       const teams = teamSeats(current);
       if (teams.length === 2) {
         const [winner] = teams.filter((each) => each !== seat);
         return { ...current, status: 'finished', winner, gone: seat };
       }
-      if (current.out?.[seat] !== undefined) return undefined;
+      if (current.out?.[seat] !== undefined) {
+        empty = !SEATS.some((each) => stays(current, each));
+        return undefined;
+      }
       const out = { ...current.out, [seat]: Math.max(k, stored?.game === current.game ? stored.k : 0) };
       empty = !SEATS.some((each) => current.players[each] && out[each] === undefined);
       return { ...current, out };

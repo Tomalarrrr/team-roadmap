@@ -34,3 +34,15 @@ export function addTag(tags: string[], typed: string, known: string[]): string[]
   }
   return result;
 }
+
+/**
+ * EPR used to be a separate yes/no flag (`epr`). It is now an ordinary tag, so
+ * a project stored with the flag reads as carrying this tag, and its next save
+ * from the form writes the tag and clears the flag.
+ */
+export const EPR_TAG = 'EPR';
+
+/** Loaded projects, each one still carrying the old flag given the EPR tag. */
+export function withEprAsTag(projects: Project[]): Project[] {
+  return projects.map(p => p.epr === true ? { ...p, tags: addTag(p.tags ?? [], EPR_TAG, []) } : p);
+}

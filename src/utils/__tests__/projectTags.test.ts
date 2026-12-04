@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { Project } from '../../types';
-import { addTag, tagsInUse } from '../projectTags';
+import { addTag, tagsInUse, withEprAsTag } from '../projectTags';
 
 function makeProject(id: string, tags?: string[]): Project {
   return {
@@ -58,5 +58,26 @@ describe('addTag', () => {
     const tags = ['Clinical'];
     expect(addTag(tags, '   ', [])).toBe(tags);
     expect(addTag(tags, 'CLINICAL', ['Clinical'])).toBe(tags);
+  });
+});
+
+describe('the old EPR flag', () => {
+  const flagged = (tags?: string[]) => ({ ...makeProject('a', tags), epr: true });
+
+  it('reads as the EPR tag, once, keeping the spelling a project already has', () => {
+    expect(withEprAsTag([flagged(['Clinical']), flagged(), flagged(['epr'])]).map(p => p.tags)).toEqual([
+      ['Clinical', 'EPR'],
+      ['EPR'],
+      ['epr'],
+    ]);
+  });
+
+  it('keeps the flag for the next save to clear, and leaves other projects as they were', () => {
+    const plain = makeProject('b', ['Clinical']);
+    const unflagged = { ...makeProject('c', ['Clinical']), epr: false };
+    const [a, b, c] = withEprAsTag([flagged(['Clinical']), plain, unflagged]);
+    expect(a.epr).toBe(true);
+    expect(b).toBe(plain);
+    expect(c).toBe(unflagged);
   });
 });

@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
-import type { EprFilter, FilterState, ProjectSize, ProjectStatus, TeamMember, Timeframe } from '../types';
+import type { FilterState, ProjectSize, ProjectStatus, TeamMember, Timeframe } from '../types';
 import { STATUS_COLORS } from '../utils/statusColors';
 import { SIZE_LABELS } from '../utils/capacity';
 import { countActiveFilters, INITIAL_FILTERS } from '../utils/projectFilters';
@@ -7,7 +7,7 @@ import styles from './FilterMenu.module.css';
 
 /**
  * Header filter control: a quiet chip that opens an anchored panel of filter
- * dimensions (EPR / tags / people / size / status). All selections are multi-select
+ * dimensions (tags / people / size / status). All selections are multi-select
  * and applied instantly; the active count sits on the trigger so the state is
  * visible while the panel is closed. Search lives separately in SearchFilter —
  * this menu owns everything persistent.
@@ -27,13 +27,6 @@ interface FilterMenuProps {
 // Smallest first — matches how people reason about effort, not the slot-cost
 // ordering used internally.
 const SIZE_OPTIONS: ProjectSize[] = ['small', 'medium', 'large', 'full-time'];
-
-// Both selected is the same result set as neither — that's fine, it's how every
-// other dimension here behaves.
-const EPR_OPTIONS: { value: EprFilter; label: string }[] = [
-  { value: 'yes', label: 'EPR' },
-  { value: 'no', label: 'Non-EPR' },
-];
 
 // Chronological, so the row reads like the timeline itself.
 const TIMEFRAME_OPTIONS: { value: Timeframe; label: string }[] = [
@@ -119,22 +112,6 @@ export const FilterMenu = memo(function FilterMenu({
           aria-label="Filter projects"
           tabIndex={-1}
         >
-          <div className={styles.section}>
-            <span className={styles.sectionLabel}>EPR</span>
-            <div className={styles.chips}>
-              {EPR_OPTIONS.map(({ value, label }) => (
-                <button
-                  key={value}
-                  className={`${styles.chip} ${filters.epr.includes(value) ? styles.chipActive : ''}`}
-                  onClick={() => onFiltersChange({ ...filters, epr: toggled(filters.epr, value) })}
-                  aria-pressed={filters.epr.includes(value)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
-
           {tags.length > 0 && (
             <div className={styles.section}>
               <span className={styles.sectionLabel}>Tags</span>
