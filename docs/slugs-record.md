@@ -5,15 +5,15 @@ Hidden artillery game in the roadmap app, opened by typing `slugs` in Cmd+K sear
 Armageddon where the Worms Knowledge Base gives numbers (`docs/slugs-mechanics-research.md`);
 characters, art, names and signature weapons are our own.
 
-## Current state (2026-11-27)
+## Current state (2026-12-04)
 
 | Part | State |
 |---|---|
-| Rules, `src/slugsGameLogic.ts`: terrain, physics, slugs, 28 weapons, turns, wind, sudden death, computer player | Live (3cd9ebc) |
+| Rules, `src/slugsGameLogic.ts`: terrain, physics, slugs, 45 weapons, turns, wind, sudden death, computer player | Live (0717bb8) |
 | Game screen, lobby, weapon panel, `slugs` search word, invite links | Live |
 | Online rooms (`slugsSync.ts`, `onlineDriver.ts`, `slugsApi`), database rules under `slugs/` | Live, rules deployed to team-roadmap-1c30f |
 | Renderer (`slugsScene.ts`, Phaser), land, backdrop, effects, instant replay | Live |
-| Tests: 10 files under `src/__tests__/slug*` | Run on every change; outputs below |
+| Tests: 46 files under `src/__tests__/slug*` | Run on every change; outputs below |
 | Sound | None, by decision |
 
 Live on main by 7a2ed25 (2026-11-27 afternoon): the slug body redraw (2b6eb89); doubled fall
@@ -67,6 +67,53 @@ pointer's hover until the pointer enters another cell, where before a resting po
 text to the cell under it. A slug's name and health sit on the canopy's top while a parachute is
 open, not across it.
 
+Live by 7b4f5c8, 7e0bb2c and 0717bb8 (2026-12-04), the expansion TPS asked for in one sitting. Database
+rules deployed first: main's, with the weapon code in `in`, `prev` and `h/$g/$seat/$c` widened from
+`W[0-9a-z]` to `W[0-9a-zA-Z]`.
+
+- Field sizes. `W` is no longer a constant: `FIELD_W` is small 1280, regular 1920, large 2880, the height
+  stays 696, and every rule reads the width from the land (`widthOf(terrain)`). A regular field builds the
+  first twelve designs byte for byte as before (`slugsField.test.ts` pins the hash). A large field at full
+  density is wider than the biggest texture many phones take, so there the land is painted at the lower one.
+- Sizes: tiny and huge beside small, regular, large, and a Wild mix.
+- Maps: 23 designs (eleven new: cheese, tree, rooftops, ziggurat, letters, bowl, siege, gears, skeleton,
+  antfarm, pirates). Ids are stored online by index, so new ones are appended. A builder scales a fixed span
+  with `fit(a, W)`, which leaves 1920 alone.
+- Grounds: 22 (twelve new, each with its own soil pattern and skyline: sweets, moon, jungle, dunes, autumn,
+  scrapyard, seabed, graveyard, toybox, kitchen, rooftops, clockwork).
+- Weapons: 45. Nine new at indexes 36 to 44 (conker, plughole, geyser, mudpie, boomerang, marble, harpoon,
+  skimmer, bathtub), in the full set and in crates, never in Classic. The input code holds 62. The long
+  shot's range is the field's width where that is more than 2400.
+- Fixtures (`fixtures`: none, some, lots): plank bridges and jetties (terrain value `WOOD` = 4, broken like
+  soil), ropes to climb (`cords`, `grip`, slug mode `climb`) and spring pads. Placed from the land and a hash
+  of the seed, never the match generator. The computer does not use them.
+- Outfits (`outfits`: none, team, mixed, ground): 28 hats and 9 costume pieces, dealt in `slugOutfits.ts`
+  from the seed alone. Drawing only.
+- Settings: gravity, blast size, fall damage, endless ammo, field, fixtures, outfits. All are `m/set` knobs,
+  which the rules already allowed by shape.
+- Setup: a picture of every map (`MapPicker`), built one a task so the screen stays live; 134 slug names
+  and 40 team names; computer teams take a name from the pool, shown in the box before the match.
+- Computer: aim and power error by level growing with distance, wind misjudged, ranging on a slug it shot
+  at before, lapses at levels 1 to 3, a retreat to the safest spot it can reach, crates fetched, and five
+  temperaments dealt one a team. Measured by the agent that wrote it on a loaded machine (seed 3, 12 maps):
+  level 5's hit rate against level 1 went from 0.75 to 0.60, level 1's from 0.385 to 0.25. In mirror play
+  levels 1 to 3 are not measurably less precise.
+- Faces (`slugMood.ts`): eyes follow the action, a flinch when something is about to go off nearby, cheer
+  and groan, dazed after a fall, a swell before popping. Drawing only; off under reduced motion.
+
+Two faults went out in 7b4f5c8 and were fixed in the follow-ups. Growing the name pool from 36 to 134 added
+98 draws on the match's generator before the slugs were seated, so every seed's seats, first team and wind
+moved; names are now dealt by a generator of their own and the match's moves on by the old 35 draws
+(7e0bb2c). The pass that seats enemies an eighth of the gap apart, added for six teams of eight on a small
+field, ran on every width; it now runs only below the regular one (0717bb8). 4c01b74, from another session,
+gives Twin forts its moat back on the small field.
+
+Not done, or not seen: seven of the nine weapons, a walk across a bridge and a climb up a rope were never
+done by hand in a browser (tests only); `docs/slugs-art-direction.md` does not cover the tipped-back hats;
+the map picker's radios have no accessible name; the computer's three match-level thresholds in
+`slugsCpu.test.ts` were changed without a completed run; play on the live site was not seen by the session
+that shipped it, only the served bundle's contents.
+
 ## Architecture
 
 - **Host:** Vercel (static site plus one serverless proxy, `api/proxy.ts`) and Firebase Realtime
@@ -107,6 +154,10 @@ open, not across it.
 | 2026-11-30 | No more weapons without a wider input code | An input names its weapon in one base-36 digit and all 36 are now taken |
 | 2026-11-30 | The computer does not salt a slug already salted | The second bag does nothing |
 | 2026-11-30 | New setups start on All 32, and a setup saved before sizes is moved to it once; DEFAULT_OPTIONS and rooms with no knob stay on Classic | TPS: "start on All 32". Every browser that has opened Slugs holds a saved Classic, so the default alone would reach nobody who plays |
+| 2026-12-04 | Field width follows the land (`widthOf`), three widths, one height | TPS: map sizes. A constant `W` was read by every rule; the land's own length cannot disagree with it |
+| 2026-12-04 | Weapon code widened to 62 letters, rules deployed before the code | TPS: more weapons, and all 36 were taken. Indexes 0 to 35 encode as before, so a room in play is not split by the code alone |
+| 2026-12-04 | Anything dealt per match (names, tempers, outfits, fixtures) takes a generator of its own from the seed | A longer name list moved every seed's seats through the shared generator and turned pinned tests red after it was live |
+| 2026-12-04 | Lobby tests leave `MapPicker` out | It builds two dozen lands under fake timers: 3 to 4 s a test against a 5 s limit |
 
 Fall damage by drop, before and after: 150 px 2 to 3, 200 px 5 to 10, 300 px 12 to 23,
 400 px 17 to 33, 600 px 25 to 50, at the speed cap 67 to 134.
@@ -286,8 +337,11 @@ mechanic is worth having it gets an original name and look (seedpod, jar, snail,
 | 2026-11-30 | Mutations on the third way, the renewal and the stall lines (42), on a copy, control before and after | First 36 of 43: one had not compiled, one showed a redundant condition, since removed, and five showed gaps. After tests for those, 42 of 42, control `Tests 32 passed (32)` |
 | 2026-11-30 | A stall pauses the match instead of costing a turn | A seat whose writes have not landed for 4 s stops its own turn and counts 3 s back in once they do; catching up no longer runs past the furthest promise, which could eat the turn after it. Nobody is forfeited for silence mid-match: after 90 s the players waiting are offered ending it as a draw (two teams) or the computer taking over (more). Two Chromium windows, 24 s stall: the clock held at 36 throughout and resumed from there, on own turn and on the other's. The note is announced to screen readers, the offer has a key (E), 44 px targets and an alert dialog, read at 375 px. 37 mutations on a copy all caught, control 66 passed before and after. Not done: closing the tab no longer forfeits, so a player losing can leave that way for a draw; a reload inside the 4 s unsent window redoes those seconds. |
 | 2026-12-04 | The red team's fixes (394c64f, never on main) merged onto c45684d as e120ae3: 23 conflicts, main kept wherever they differed | Its automatic forfeit of a seat that writes but sends no inputs now feeds the 90 s offer instead, and its tests were rewritten to that. Full suite `Tests 1 failed / 4086 passed (4087)`: the one is swarmBuildings' 5 s limit, which fails the same on c45684d at load 15. 10 mutations (the no-inputs stall, its own-inputs check, its clock over a sleep, the forfeit latch, the closed and away notes, attacks-only tally, Enter skips placing, the go-on question holding the field, the blown shot): first 7 caught; tests added for the sleep and the question, and the blown-shot test moved to a blast that throws without hurting (a hurt ended the turn and hid the rule); then 10 of 10. Match rig 56/56 on the new rules; page rig WebKit 21/21, Chromium 20/21 then every case passed on a rerun. Local match at 1280 and at 375 px touch: dialog buttons 44 px on touch, key hints hidden there, no console errors |
+| 2026-12-04 | The expansion (7b4f5c8, 7e0bb2c, 0717bb8) | 7b4f5c8 was pushed by a second session before the checks had finished, at TPS's word there; what follows was run after. Every Slugs test file but slugsCpu in one run on 0717bb8: 43 files passed (1,070 tests) and two did not, both from tests and not the game: `slugsReplay` 4 of 10 failed because the scripted person's match on seed 6 no longer has a shot worth showing against the computer as it now plays (moved to seed 5, which has two: 10 of 10), and `slugsRedTeamOnlineSync` never finished because its random inputs drew weapon letters from 36 for a list of 45, writing `Wundefined`, which no client reads (given the 62 letters: 22 of 22 in 56 s). `slugsCpu` alone on 0717bb8, by a second session: 28 of 28 in 518 s, think time per tick median 5.70 ms, p99 68.6 ms, worst 551 ms, against 3.44, 22.6 and 56.4 ms on f8de4d5 run beside it (not the same matches; the limit is 80 ms). eslint over every changed file: 0 errors. `tsc -p tsconfig.app.json`: clean. Vercel built all three; live rules read back equal to the repo's. Each agent mutated its own guards on a scratch copy (weapons 15, computer 7, outfits 5, maps 3, all caught); fixtures and the field-width work had none run. In a browser, on a local build: the map pictures, a Siege match on a large field with fixtures and outfits, conker, plughole and geyser fired; no console errors |
 
 ## Next task
 
-Ship the working-tree items above once each is verified on its own, then a fresh full look from
-the main menu through a match with every weapon.
+The computer's think time: p99 went from 22.6 to 68.6 ms a tick with one tick of 551 ms (see the
+2026-12-04 row above). Find whether the new planning work is spread a piece a tick, and whether
+`widthOf` inside `solidAt` costs in the shot rehearsal. Then a look by hand at the seven weapons, the
+bridge walk and the rope climb that only tests have covered.

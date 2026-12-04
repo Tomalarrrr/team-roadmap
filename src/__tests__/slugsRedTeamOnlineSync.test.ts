@@ -277,6 +277,9 @@ describe('the end of a match', () => {
 describe('random play', () => {
   const DIGITS = '0123456789abcdefghijklmnopqrstuvwxyz';
   const KEYS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_-';
+  // A weapon's letter runs on into capitals past the 36th. A letter short of the list writes 'Wundefined', which no
+  // client reads, and the match below then never reaches its end.
+  const WEAPON_LETTERS = DIGITS + 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
   const random = (seed: number) => {
     const rnd = mulberry(seed);
     const n = (k: number) => Math.floor(rnd() * k);
@@ -284,7 +287,7 @@ describe('random play', () => {
       [
         () => `K${KEYS[n(64)]}`,
         () => 'JFRHBS'[n(6)],
-        () => `W${DIGITS[n(WEAPONS.length)]}`,
+        () => `W${WEAPON_LETTERS[n(WEAPONS.length)]}`,
         () => (n(2) ? 'U' : 'G') + DIGITS[n(36)],
         () => `T${Array.from({ length: 6 }, () => DIGITS[n(36)]).join('')}`,
       ][n(5)]();

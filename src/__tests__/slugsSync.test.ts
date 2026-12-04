@@ -95,7 +95,8 @@ describe('slugs inputs as text', () => {
 
   it('refuses a weapon letter past the end of the list', () => {
     const past = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'[WEAPONS.length];
-    expect(past).toBeDefined();
+    // The code has 62 letters; with every one a weapon there is no letter past the end to refuse.
+    expect(WEAPONS.length).toBeLessThan(62);
     expect(INPUT_SHAPE.test(`1W${past}`)).toBe(true);
     expect(parseInputs(`1W${past}`)).toBeNull();
     expect(parseInputs('1W_')).toBeNull();
