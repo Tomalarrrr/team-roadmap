@@ -1371,7 +1371,10 @@ function nextToPlace(state: SlugsState): void {
   if (state.placing.length === 0) {
     state.seats = [];
     placeObjects(state);
-    beginTurn(state, randInt(state, state.teams.length));
+    let first = randInt(state, state.teams.length);
+    // A team that gave up while placing has nobody to open with.
+    while (state.teams[first].out) first = (first + 1) % state.teams.length;
+    beginTurn(state, first);
     return;
   }
   state.active = state.placing[0];
@@ -1391,12 +1394,19 @@ function placeTick(state: SlugsState, input: Input): void {
   let at: Spot | null | undefined;
   if (isComputer(team)) {
     if (state.phaseT >= CPU_READY_TICKS) at = autoSeat(state);
-  } else if (input.act?.t === 'target') {
-    at = placeSpot(state, input.act.x, input.act.y);
-    // Nowhere free to put it: wait for the clock, whose pick keeps the automatic seat.
-    if (!at) return;
-  } else if (input.act?.t === 'skip' || --state.timeLeft <= 0) {
-    at = autoSeat(state);
+  } else {
+    // The clock runs whatever is clicked: a click nowhere free must not hold the match.
+    state.timeLeft--;
+    if (input.act?.t === 'surrender') {
+      giveUp(state, team);
+      for (const id of team.slugs) state.slugs[id].alive = false;
+      state.placing = state.placing.filter((id) => state.slugs[id].alive);
+      if (overNow(state)) return;
+      nextToPlace(state);
+      return;
+    }
+    if (input.act?.t === 'target') at = placeSpot(state, input.act.x, input.act.y) ?? undefined;
+    if (at === undefined && (input.act?.t === 'skip' || state.timeLeft <= 0)) at = autoSeat(state);
   }
   if (at === undefined) return;
   const slug = state.slugs[state.active];
@@ -1652,17 +1662,27 @@ function endTurn(state: SlugsState): void {
 
 const teamAlive = (state: SlugsState, team: Team) => !team.out && team.slugs.some((id) => state.slugs[id].alive);
 
-function finishTurn(state: SlugsState): void {
+/** Put `team` out with every slug at nothing. */
+function giveUp(state: SlugsState, team: Team): void {
+  team.out = true;
+  for (const id of team.slugs) if (state.slugs[id].alive) state.slugs[id].hp = 0;
+}
+
+/** Put out teams with nobody left, and end the match if at most one team is in it. */
+function overNow(state: SlugsState): boolean {
   state.teams.forEach((team) => {
     if (!teamAlive(state, team)) team.out = true;
   });
   const living = state.teams.map((team, i) => (team.out ? -1 : i)).filter((i) => i >= 0);
-  if (living.length <= 1) {
-    state.phase = 'over';
-    state.phaseT = 0;
-    state.winner = living.length === 1 ? living[0] : null;
-    return;
-  }
+  if (living.length > 1) return false;
+  state.phase = 'over';
+  state.phaseT = 0;
+  state.winner = living.length === 1 ? living[0] : null;
+  return true;
+}
+
+function finishTurn(state: SlugsState): void {
+  if (overNow(state)) return;
   if (!state.sudden && state.roundT >= state.opts.roundMinutes * 3000) {
     state.sudden = true;
     state.slugs.forEach((slug) => {
@@ -1672,6 +1692,9 @@ function finishTurn(state: SlugsState): void {
   } else if (state.sudden) {
     state.water -= state.opts.waterRise;
     state.events.push({ k: 'rise' });
+    // Taken now, not on the next tick: a slug chosen to play and then drowned would cost its team the turn.
+    for (const slug of state.slugs) if (slug.alive && px(slug.y) + SLUG_HALF_H > state.water) drown(state, slug);
+    if (overNow(state)) return;
   }
   for (const slug of state.slugs) {
     const loss = slug.alive && slug.salted ? Math.min(SALT_LOSS, slug.hp - 1) : 0;
@@ -1710,13 +1733,23 @@ function dropCrate(state: SlugsState): void {
   const { w: hw, h: hh } = CRATE_HALF;
   for (let tries = 0; tries < 10; tries++) {
     const x = hw + 8 + randInt(state, W - 2 * (hw + 8));
+    const landAt = (y: number) => {
+      for (let dx = -hw; dx <= hw; dx++) if (solidAt(state.terrain, x + dx, y)) return true;
+      return false;
+    };
+    // Down through any roof to the first open air deep enough for a crate: a cavern is roofed all over.
     let top = 0;
-    while (top < state.water && !Array.from({ length: 2 * hw + 1 }, (_, i) => solidAt(state.terrain, x - hw + i, top)).some(Boolean)) top++;
-    if (top >= state.water || top < 2 * hh + 2) continue;
+    let open = 0;
+    for (; top < state.water; top++) {
+      if (!landAt(top)) open++;
+      else if (open >= 2 * hh + 2) break;
+      else open = 0;
+    }
+    if (top >= state.water) continue;
     // boxFree takes in hh rows above the centre and hh - 1 below, so this is the row it comes to rest on.
     const landY = top - hh;
     if (state.objs.some((o) => Math.abs(px(o.x) - x) + Math.abs(px(o.y) - landY) < CRATE_GAP)) continue;
-    const crate = newObj(state, 'crate', x, Math.max(hh, landY - CRATE_DROP), 0);
+    const crate = newObj(state, 'crate', x, Math.max(top - open + hh, landY - CRATE_DROP), 0);
     crate.gift = gift;
     crate.chute = true;
     state.objs.push(crate);
@@ -1894,6 +1927,9 @@ export function explode(state: SlugsState, x: number, y: number, damage: number,
 
 // --- Projectiles ---
 
+const steelAt = (t: Uint8Array, x: number, y: number) =>
+  [[0, 0], [-2, 0], [2, 0], [0, -2], [0, 2]].some(([dx, dy]) => x + dx >= 0 && x + dx < W && y + dy >= 0 && y + dy < H && t[(y + dy) * W + x + dx] === STEEL);
+
 const projHitsLand = (t: Uint8Array, x: number, y: number) =>
   solidAt(t, x, y) || solidAt(t, x - 2, y) || solidAt(t, x + 2, y) || solidAt(t, x, y - 2) || solidAt(t, x, y + 2);
 
@@ -1962,7 +1998,7 @@ export function stepProj(state: SlugsState, p: Proj, live: boolean): ProjFate {
       p.y = ny;
       continue;
     }
-    if (p.kind === 'borer' && land && !target) {
+    if (p.kind === 'borer' && land && !target && !steelAt(t, ix, iy)) {
       p.x = nx;
       p.y = ny;
       const u = unitTo(0, 0, Math.trunc(p.vx / 256), Math.trunc(p.vy / 256));
@@ -2058,8 +2094,17 @@ function clings(state: SlugsState, p: Proj): boolean {
 /** A borer inside the land: straight on, no gravity, cutting a hole, until its tunnel runs out or it meets a slug. */
 function stepBorer(state: SlugsState, p: Proj, live: boolean): ProjFate {
   p.dig--;
-  p.x += p.vx;
-  p.y += p.vy;
+  // Steel stops it, looked for a px at a time so a thin plate is not stepped over.
+  const steps = Math.max(1, Math.ceil(Math.max(Math.abs(p.vx), Math.abs(p.vy)) / ONE));
+  const x0 = p.x;
+  const y0 = p.y;
+  for (let i = 1; i <= steps; i++) {
+    const nx = x0 + Math.trunc((p.vx * i) / steps);
+    const ny = y0 + Math.trunc((p.vy * i) / steps);
+    if (steelAt(state.terrain, px(nx), px(ny))) return 'boom';
+    p.x = nx;
+    p.y = ny;
+  }
   const ix = px(p.x);
   const iy = px(p.y);
   if (iy > state.water) {
@@ -2217,15 +2262,30 @@ const LAUNCHED: Partial<Record<WeaponId, ProjKind>> = {
   sticky: 'sticky', puffball: 'puffball', salt: 'salt',
 };
 
+/** Whether `other` is not behind `slug` along its aim, so a shot from overlapping bodies never hits the one at its back. */
+const aheadOf = (slug: Slug, other: Slug, facing: 1 | -1, aim: number) =>
+  (px(other.x) - px(slug.x)) * facing * cosDeg(aim) - (px(other.y) - px(slug.y)) * sinDeg(aim) >= 0;
+
 /** The projectile a charged or aimed weapon leaves the slug as. */
 function launch(
-  id: number, w: WeaponId, slug: Slug, facing: 1 | -1, aim: number, power: number, fuse: number, high: boolean, mark: { x: number; y: number } | null
+  state: SlugsState, id: number, w: WeaponId, slug: Slug, facing: 1 | -1, aim: number, power: number, fuse: number, high: boolean, mark: { x: number; y: number } | null
 ): Proj {
   const spec = WEAPON[w];
   const speed = spec.use === 'shot' ? FULL_SPEED : Math.trunc((FULL_SPEED * Math.max(1, power)) / CHARGE_TICKS);
   const { vx, vy } = aimVector(facing, aim, speed);
-  const ax = px(slug.x) + Math.trunc((facing * cosDeg(aim) * 8) / ONE);
-  const ay = px(slug.y) - 2 - Math.trunc((sinDeg(aim) * 8) / ONE);
+  // It leaves 8 px out, or short of that at land, or, where it bursts on touch, at a slug nearer than that.
+  let ax = px(slug.x);
+  let ay = px(slug.y) - 2;
+  const bursts = !spec.fuse && w !== 'jar';
+  for (let d = 0; d <= 8; d++) {
+    const x = px(slug.x) + Math.trunc((facing * cosDeg(aim) * d) / ONE);
+    const y = px(slug.y) - 2 - Math.trunc((sinDeg(aim) * d) / ONE);
+    if (d > 0 && projHitsLand(state.terrain, x, y)) break;
+    ax = x;
+    ay = y;
+    if (bursts && state.slugs.some((s) => s.alive && s.id !== slug.id && aheadOf(slug, s, facing, aim) &&
+      Math.abs(px(s.x) - x) <= SLUG_HALF_W && Math.abs(px(s.y) - y) <= SLUG_HALF_H)) break;
+  }
   const kind = LAUNCHED[w] as ProjKind;
   const p = newProj(id, kind, ax, ay, vx, vy, slug.id, {
     fuse: w === 'jar' ? JAR_FUSE : spec.fuse ? fuse * 50 : -1,
@@ -2696,6 +2756,7 @@ function fireRope(state: SlugsState, slug: Slug): void {
   const ey = sy - Math.trunc((sinDeg(aim) * ROPE_MAX) / ONE);
   const at = firstBlock(state.terrain, sx, sy, ex, ey, 6);
   if (!at) {
+    state.ropeShots--;
     state.events.push({ k: 'rope', x: ex, y: ey, hit: false });
     return;
   }
@@ -2757,6 +2818,17 @@ function stepRope(state: SlugsState, slug: Slug): void {
   const rope = state.rope as Rope;
   const t = state.terrain;
   slug.still = 0;
+  const holdsOn = (at: Spot) => !boxFree(t, at.x, at.y, 3, 3);
+  if (!holdsOn(rope.pts[0])) {
+    letGo(state, slug);
+    return;
+  }
+  // A corner blown away no longer bends it, so the rope past it runs straight from the one before.
+  while (rope.pts.length > 1 && !holdsOn(rope.pts[rope.pts.length - 1])) {
+    const off = rope.pts.pop() as Rope['pts'][number];
+    const prev = rope.pts[rope.pts.length - 1];
+    rope.len += unitTo(prev.x, prev.y, off.x, off.y).d * ONE;
+  }
   slug.vy += gravity(state);
   const speed = isqrt(Math.trunc(slug.vx / 16) ** 2 + Math.trunc(slug.vy / 16) ** 2) * 16;
   if (speed > ROPE_CAP) {
@@ -3210,7 +3282,10 @@ function fire(state: SlugsState, slug: Slug): void {
       break;
     }
     case 'snail': {
-      const p = newProj(state.nextId++, 'snail', sx + slug.facing * 8, sy, 0, 0, slug.id, {
+      // Facing a wall, it starts short of the rock, where it can hop and turn.
+      let out = 8;
+      while (out > 0 && !boxFree(state.terrain, sx + slug.facing * out, sy, SNAIL_HALF, SNAIL_HALF)) out--;
+      const p = newProj(state.nextId++, 'snail', sx + slug.facing * out, sy, 0, 0, slug.id, {
         fuse: -1, damage: spec.damage, crater: spec.crater, bias: spec.bias, life: SNAIL_LIFE,
       });
       p.dir = slug.facing;
@@ -3237,7 +3312,7 @@ function fire(state: SlugsState, slug: Slug): void {
       state.events.push({ k: 'chute', id: slug.id, open: true });
       return;
     default:
-      state.projs.push(launch(state.nextId++, w, slug, slug.facing, slug.aim, state.power, state.fuse, state.bounceHigh, state.mark));
+      state.projs.push(launch(state, state.nextId++, w, slug, slug.facing, slug.aim, state.power, state.fuse, state.bounceHigh, state.mark));
   }
   spend(team, w);
   attacked(state, w, slug);
@@ -3257,13 +3332,14 @@ export function shotEnd(state: SlugsState, slug: Slug, aim: number, range: numbe
   const dy = -sinDeg(aim);
   let x1 = x0;
   let y1 = y0;
-  for (let d = 6; d < range; d++) {
+  for (let d = 0; d < range; d++) {
     x1 = x0 + Math.trunc((dx * d) / ONE);
     y1 = y0 + Math.trunc((dy * d) / ONE);
     if (y1 > state.water) return { x0, y0, x1, y1, stop: 'water' as const };
     if (x1 < -40 || x1 > W + 40 || y1 < -400) break;
-    const target = state.slugs.some((s) => s.alive && s.id !== slug.id && onBody(s, x1, y1));
-    if (target || barrelAt(state, x1, y1) || solidAt(state.terrain, x1, y1)) return { x0, y0, x1, y1, stop: 'hit' as const };
+    // Point-blank, the bodies overlap: only a slug ahead along the aim, and no barrel, stops the shot.
+    const target = state.slugs.some((s) => s.alive && s.id !== slug.id && onBody(s, x1, y1) && (d >= 6 || aheadOf(slug, s, slug.facing, aim)));
+    if (target || (d >= 6 && barrelAt(state, x1, y1)) || solidAt(state.terrain, x1, y1)) return { x0, y0, x1, y1, stop: 'hit' as const };
   }
   return { x0, y0, x1, y1, stop: 'away' as const };
 }
@@ -3277,6 +3353,10 @@ function bullet(state: SlugsState, slug: Slug, aim: number, range: number, w: We
   else if (stop === 'hit') explode(state, x1, y1, spec.damage, spec.crater, spec.bias, w);
 }
 
+/** Whether land stands between `slug` and (x, y) at both the middle and the head, so a step or a lump in the ground is no wall. */
+const walled = (state: SlugsState, slug: Slug, x: number, y: number) =>
+  [0, 6].every((up) => firstBlock(state.terrain, px(slug.x), px(slug.y) - up, x, y - up, 0) !== null);
+
 /** Slugs within reach just in front of `slug`. */
 function inReach(state: SlugsState, slug: Slug): Slug[] {
   const sx = px(slug.x);
@@ -3284,7 +3364,8 @@ function inReach(state: SlugsState, slug: Slug): Slug[] {
   return state.slugs.filter((s) => {
     if (!s.alive || s.id === slug.id) return false;
     const ahead = (px(s.x) - sx) * slug.facing;
-    return ahead >= -2 && ahead <= MELEE_REACH && Math.abs(px(s.y) - sy) <= SLUG_HALF_H * 2;
+    if (ahead < -2 || ahead > MELEE_REACH || Math.abs(px(s.y) - sy) > SLUG_HALF_H * 2) return false;
+    return !walled(state, slug, px(s.x), px(s.y));
   });
 }
 
@@ -3305,10 +3386,13 @@ function blow(state: SlugsState, slug: Slug, w: WeaponId): void {
   }
   for (const o of state.objs) {
     const ahead = (px(o.x) - px(slug.x)) * slug.facing;
-    if (o.kind === 'barrel' && ahead >= -2 && ahead <= MELEE_REACH + BARREL_HALF.w && Math.abs(px(o.y) - px(slug.y)) <= SLUG_HALF_H * 2) o.hp -= spec.damage;
+    if (o.kind === 'barrel' && ahead >= -2 && ahead <= MELEE_REACH + BARREL_HALF.w && Math.abs(px(o.y) - px(slug.y)) <= SLUG_HALF_H * 2 && !walled(state, slug, px(o.x), px(o.y))) o.hp -= spec.damage;
   }
   if (w === 'uppercut') knock(slug, 0, UPPERCUT_SELF, true);
 }
+
+/** How far under its feet a dig tool may have open air: a rising torch or a drill leaves a few px of cut land there. Ours. */
+const TOOL_FLOOR = 10;
 
 /** One tick of a gun's burst or a dig tool. Fire stops a dig early. */
 function stepUsing(state: SlugsState, slug: Slug, keys: number, pressed: number): void {
@@ -3355,6 +3439,17 @@ function stepUsing(state: SlugsState, slug: Slug, keys: number, pressed: number)
     slug.x = was.x;
     slug.y = was.y;
   }
+  // A level torch follows the ground down a step. Either tool with no ground close under it stops,
+  // and the slug falls: it cuts through land, and does not fly over a drop.
+  const under = (deep: number) => {
+    for (let d = 0; d <= deep; d++) if (grounded(state.terrain, px(slug.x), px(slug.y) + d)) return d;
+    return -1;
+  };
+  let gap = blocked || onBarrel(state, slug) ? 0 : under(TOOL_FLOOR);
+  if (using.w === 'blowtorch' && Math.abs(slug.aim) <= 10 && gap > 0 && gap <= STEP_PX) {
+    slug.y += gap * ONE;
+    gap = 0;
+  }
   for (const s of state.slugs) {
     if (!s.alive || s.id === slug.id || using.hit.includes(s.id)) continue;
     const ahead = using.w === 'drill' ? px(s.y) - px(slug.y) : (px(s.x) - px(slug.x)) * slug.facing;
@@ -3371,7 +3466,7 @@ function stepUsing(state: SlugsState, slug: Slug, keys: number, pressed: number)
     const side = using.w === 'drill' ? Math.abs(px(o.x) - px(slug.x)) : Math.abs(px(o.y) - px(slug.y));
     if (ahead > 0 && ahead <= SLUG_HALF_H * 2 + 4 && side <= SLUG_HALF_H * 2) o.hp -= spec.damage;
   }
-  if (blocked || using.left <= 0 || pressed & KEY.fire || slug.y > state.water * ONE) {
+  if (blocked || gap < 0 || using.left <= 0 || pressed & KEY.fire || slug.y > state.water * ONE) {
     state.using = null;
     attacked(state, using.w, slug);
   }
@@ -3394,7 +3489,7 @@ function fireAtPoint(state: SlugsState, slug: Slug, w: WeaponId, x: number, y: n
     if (x < SLUG_HALF_W || x >= W - SLUG_HALF_W || y < TELEPORT_TOP || y + SLUG_HALF_H >= state.water || !fits(state.terrain, x, y)) return false;
     // Another slug is as solid as rock to arrive in.
     const taken = state.slugs.some((s) => s.alive && s.id !== slug.id && Math.abs(px(s.x) - x) <= SLUG_HALF_W * 2 && Math.abs(px(s.y) - y) < SLUG_HALF_H * 2);
-    if (taken) return false;
+    if (taken || !fitsAmong(state.terrain, state.objs.filter((o) => o.kind === 'barrel'), x, y)) return false;
     state.events.push({ k: 'teleport', id: slug.id, x0: px(slug.x), y0: px(slug.y), x1: x, y1: y });
     slug.x = x * ONE;
     slug.y = y * ONE;
@@ -3414,7 +3509,7 @@ function fireAtPoint(state: SlugsState, slug: Slug, w: WeaponId, x: number, y: n
 }
 
 function placeGirder(state: SlugsState, slug: Slug, cx: number, cy: number): boolean {
-  if (unitTo(px(slug.x), px(slug.y), cx, cy).d > GIRDER_REACH) return false;
+  if (cx < 0 || cx >= W || cy < 0 || cy >= state.water || unitTo(px(slug.x), px(slug.y), cx, cy).d > GIRDER_REACH) return false;
   const [ux, uy] = GIRDER_DIR[state.girderRot];
   const x0 = cx - Math.trunc((ux * GIRDER_HALF) / ONE);
   const y0 = cy - Math.trunc((uy * GIRDER_HALF) / ONE);
@@ -3521,6 +3616,11 @@ function control(state: SlugsState, input: Input): void {
   const pressed = keys & ~state.held;
   state.held = keys;
   const act = input.act;
+  // Thrown off its feet it loses the shot it was winding up, as it could not have started one there.
+  if (state.charging && slug.blown && (slug.mode === 'air' || slug.mode === 'slide')) {
+    state.charging = false;
+    state.power = 0;
+  }
   const canFire = state.phase === 'turn';
   const aloft = slug.mode === 'rope' || slug.mode === 'jet' || slug.mode === 'chute' || slug.mode === 'zip';
 
@@ -3530,15 +3630,15 @@ function control(state: SlugsState, input: Input): void {
       return;
     }
     if (act.t === 'surrender') {
-      team.out = true;
-      team.slugs.forEach((id) => {
-        const s = state.slugs[id];
-        if (s.alive) s.hp = 0;
-      });
+      giveUp(state, team);
       endTurn(state);
       return;
     }
-    if (act.t === 'weapon' && canPickWeapon(state) === true && team.ammo[act.w] !== 0) {
+    // Picking what is in hand lowers it: how a screen that lost the keyboard drops a charge unfired.
+    if (act.t === 'weapon' && state.charging && act.w === state.weapon) {
+      state.charging = false;
+      state.power = 0;
+    } else if (act.t === 'weapon' && canPickWeapon(state) === true && team.ammo[act.w] !== 0) {
       // A utility is picked only to be used, so the team's weapon for its next turn stays as it was.
       state.weapon = act.w;
       if (!isBoost(act.w)) team.weapon = act.w;
@@ -3757,7 +3857,7 @@ interface Landing {
 export function predict(
   state: SlugsState, weapon: WeaponId, slug: Slug, facing: 1 | -1, aim: number, power: number, fuse: number, mark: Landing | null = null
 ): Landing | null {
-  const p = launch(0, weapon, slug, facing, aim, power, fuse, false, mark);
+  const p = launch(state, 0, weapon, slug, facing, aim, power, fuse, false, mark);
   for (let i = 0; i < 600; i++) {
     const fate = stepProj(state, p, false);
     if (fate === 'boom') return { x: px(p.x), y: px(p.y) };
@@ -4449,7 +4549,8 @@ export function advance(state: SlugsState, input: Input): void {
       if (dying) {
         dying.alive = false;
         state.events.push({ k: 'die', id: dying.id });
-        explode(state, px(dying.x), px(dying.y), POP_DAMAGE, POP_CRATER, 50, 'pop');
+        // A team that gave up goes quietly: its pops would be a last attack, and could kill the winners.
+        if (!state.teams[dying.team].out) explode(state, px(dying.x), px(dying.y), POP_DAMAGE, POP_CRATER, 50, 'pop');
       } else if (state.slugs.some((s) => s.alive && (s.mode !== 'stand' || Math.max(0, s.hp) !== s.shown)) || state.projs.length) {
         state.phase = 'settle';
         state.phaseT = 0;

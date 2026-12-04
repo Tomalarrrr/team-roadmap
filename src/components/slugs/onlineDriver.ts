@@ -21,7 +21,7 @@ import type { Input, SlugEvent, SlugsState } from '../../slugsGameLogic';
 import { BEAT_LIVE_MS, POLL_LIVE_MS, SILENT_LIVE_MS } from '../swarm/swarmSync';
 import type { Ear } from '../swarm/swarmSync';
 import type { GameDriver } from './driver';
-import { addChunks, atEnd, canStep, frame, hold, landed, myTurn, newLockstep, reportDue, resultOf, sealed, sending, takeRoom, waitsOn } from './slugsSync';
+import { addChunks, atEnd, canStep, catchingUp, frame, hold, inputsHeld, landed, myTurn, newLockstep, reportDue, resultOf, sealed, sending, takeRoom, waitsOn } from './slugsSync';
 
 /** rAF stops in a hidden tab; this keeps the match running and the seat reporting from there. */
 const BACKGROUND_PUMP_MS = 250;
@@ -45,6 +45,10 @@ const RETRY_MOST_MS = 2000;
  */
 const QUIET_WAITED_MS = 4 * BEAT_LIVE_MS;
 const QUIET_MS = 10 * BEAT_LIVE_MS;
+/** How long a match the room has ended may go on here without getting there itself before the room is believed. */
+const STUCK_MS = 10 * BEAT_LIVE_MS;
+/** Reads in a row that found no room before it counts as removed. */
+const GONE_READS = 3;
 
 /** A write out this long without landing stops this seat's own turn. Two sends of a request that died (1.2 s each) fit well inside it. */
 const HOLD_MS = 4 * BEAT_LIVE_MS;
@@ -97,6 +101,10 @@ export interface OnlineStatus {
   result: { winner: Seat | 'draw'; forfeit: boolean; ended: boolean; mine: boolean } | null;
   /** The room has started a newer game than this one. */
   next: boolean;
+  /** The room was removed, or went back to its lobby, with this match undecided: nothing more is coming. */
+  closed?: boolean;
+  /** This player's own seat was given up, and the computer plays it. */
+  away?: boolean;
 }
 
 export interface OnlineDriver extends GameDriver {
@@ -134,11 +142,19 @@ export function onlineDriver(code: string, sessionId: string, match: SlugsMatch)
   let sentAt = -Infinity;
   let retryAt = 0;
   let retryWait = RETRY_FIRST_MS;
-  let resultSent = false;
+  let resultBusy = false;
+  let resultAt = -Infinity;
   /** When the oldest write that has not landed was first sent. */
   let unsentSince: number | null = null;
   /** While this seat's turn stands still: when it goes on. */
   let resumeAt: number | null = null;
+  /** Once seen it stands: the lobby under this screen can change the room again before the next read. */
+  let forfeit: { winner: Seat | 'draw'; gone: Seat } | null = null;
+  /** Since when the match has stood still for a seat that writes but sends no inputs. */
+  let stall: { seat: Seat; at: number } | null = null;
+  /** Since when the room has had a result this client's own match has not reached. */
+  let stuckAt: number | null = null;
+  let goneReads = 0;
   const ears: Partial<Record<Seat, Ear>> = {};
   const fetching = new Set<Seat>();
   /** Events run by the background pump that the screen has not been given. */
@@ -146,6 +162,10 @@ export function onlineDriver(code: string, sessionId: string, match: SlugsMatch)
   let lastKeys = 0;
 
   let running = false;
+  /** Tells a poll still out when the driver was stopped that a new one has replaced it. */
+  let runs = 0;
+  let left = false;
+  let ticked = false;
   let pollTimer = 0;
   let pumpTimer = 0;
   let stream: Stream | null = null;
@@ -156,8 +176,6 @@ export function onlineDriver(code: string, sessionId: string, match: SlugsMatch)
   let heardAt = 0;
   let followAt = 0;
   let refollow = REFOLLOW_MS;
-
-  const forfeited = () => room?.m.game === ls.game && room.m.status === 'finished' && room.m.gone !== undefined;
 
   // A real draw reaches every client's own state: the inputs that led to it are in the room.
   const ended = () => room?.m.game === ls.game && room.m.status === 'finished' && room.m.winner === 'draw' && resultOf(ls) === null && atEnd(ls);
@@ -173,6 +191,8 @@ export function onlineDriver(code: string, sessionId: string, match: SlugsMatch)
 
   const away = () => room?.m.out?.[seat] !== undefined;
 
+  // Writes that bring no inputs hold the match as still as silence does, so
+  // they are offered the same way.
   const mayGo = (other: Seat) => {
     const m = room?.m;
     const ear = ears[other];
@@ -183,28 +203,46 @@ export function onlineDriver(code: string, sessionId: string, match: SlugsMatch)
       m.out?.[other] === undefined &&
       !away() &&
       performance.now() - readAt <= LOST_MS &&
-      readAt - ear.at > SILENT_LIVE_MS
+      (readAt - ear.at > SILENT_LIVE_MS || (stall?.seat === other && readAt - stall.at > SILENT_LIVE_MS))
     );
   };
 
   const take = (next: SlugsRoom | null) => {
     const now = performance.now();
     // Nothing was read for a while, as after a laptop slept: the others' silence over it was this client's own.
-    if (now - readAt > LOST_MS) for (const ear of Object.values(ears)) ear.at = now;
+    if (now - readAt > LOST_MS) {
+      for (const ear of Object.values(ears)) ear.at = now;
+      if (stall) stall.at = now;
+    }
     readAt = now;
+    goneReads = next ? 0 : goneReads + 1;
     if (!next) return;
     room = next;
     heard = true;
     const missing = next.m.game === ls.game ? takeRoom(ls, next) : [];
     for (const each of missing) fetchChunks(each);
 
-    const playing = next.m.status === 'playing' && next.m.game === ls.game;
+    const { m } = next;
+    if (m.game === ls.game && m.status === 'finished' && m.gone && m.winner) forfeit ??= { winner: m.winner, gone: m.gone };
+    const playing = m.status === 'playing' && m.game === ls.game;
     for (const other of ls.seats) {
-      if (other === seat || !next.m.players[other]) continue;
+      if (other === seat || !m.players[other]) continue;
       const ear = (ears[other] ??= { seq: undefined, at: now, playing: false });
       const theirs = next.s?.[other];
       if (theirs?.seq !== ear.seq || playing !== ear.playing) Object.assign(ear, { seq: theirs?.seq, at: now, playing });
     }
+
+    const waited = playing && !away() && !canStep(ls) ? waitsOn(ls) : null;
+    const own = next.s?.[seat];
+    // Writes that arrive with no new inputs in them hold the match as still as
+    // none. An honest clock runs whatever its player does, but only a client
+    // that has this one's inputs can get to its turn.
+    if (waited === null || own?.game !== ls.game || own.k < ls.state.tick) stall = null;
+    else if (stall?.seat !== waited) stall = { seat: waited, at: now };
+
+    const over = m.game === ls.game && m.status === 'finished' && resultOf(ls) === null;
+    if (!over || catchingUp(ls)) stuckAt = null;
+    else stuckAt ??= now;
   };
 
   const fetchChunks = (each: Seat) => {
@@ -212,6 +250,7 @@ export function onlineDriver(code: string, sessionId: string, match: SlugsMatch)
     fetching.add(each);
     getChunks(code, ls.game, each)
       .then((byKey) => {
+        if (!running) return;
         addChunks(ls, each, byKey);
         if (room) take(room);
       })
@@ -279,35 +318,36 @@ export function onlineDriver(code: string, sessionId: string, match: SlugsMatch)
     }
   };
 
-  const poll = async () => {
+  const poll = async (run: number) => {
     tend(performance.now());
     const heardBefore = heardAt;
     if (!heardAt || performance.now() - heardAt > STREAM_LATE_MS) {
       try {
         const next = await getRoom(code);
-        if (!running) return;
+        if (run !== runs) return;
         // What the stream said while the read was out is newer.
         if (heardAt === heardBefore || !heardAt) take(next);
       } catch (err) {
-        if (!running) return;
+        if (run !== runs) return;
         console.warn('[Slugs] Room read failed:', err);
         // Silence is only counted against the other seats while this one can hear.
         for (const ear of Object.values(ears)) ear.at = performance.now();
+        if (stall) stall.at = performance.now();
       }
     }
     pump();
-    if (running) pollTimer = window.setTimeout(poll, POLL_LIVE_MS);
+    pollTimer = window.setTimeout(() => void poll(run), POLL_LIVE_MS);
   };
 
   const advanceTo = (now: number, input: Input) => {
-    if (!heard || forfeited() || ended()) return;
+    if (!heard || forfeit || ended()) return;
     const state = held(performance.now()) ? hold(ls) : frame(ls, now, input);
     unseen.push(...state.events);
     state.events = [];
   };
 
   const report = () => {
-    if (!heard || putBusy || performance.now() < retryAt || !reportDue(ls, performance.now() - sentAt)) return;
+    if (!running || !heard || putBusy || performance.now() < retryAt || !reportDue(ls, performance.now() - sentAt)) return;
     const { write, seal } = sending(ls, ++seq);
     putBusy = true;
     sentAt = performance.now();
@@ -337,30 +377,36 @@ export function onlineDriver(code: string, sessionId: string, match: SlugsMatch)
 
   const settle = () => {
     const winner = resultOf(ls);
-    if (winner === null || resultSent || room?.m.status !== 'playing' || room.m.game !== ls.game) return;
-    resultSent = true;
-    recordResult(code, ls.game, winner).catch((err) => {
-      console.warn('[Slugs] Could not record the result:', err);
-      resultSent = false;
-    });
+    if (!running || winner === null || resultBusy || performance.now() < resultAt || room?.m.status !== 'playing' || room.m.game !== ls.game || !inputsHeld(ls)) return;
+    resultBusy = true;
+    // Tried again while the room plays on: the result may have been turned down
+    // over a hand-over this client has not read yet, which changes the winner.
+    resultAt = performance.now() + BEAT_LIVE_MS;
+    recordResult(code, ls.game, winner, ls.out)
+      .catch((err) => console.warn('[Slugs] Could not record the result:', err))
+      .finally(() => {
+        resultBusy = false;
+      });
   };
 
   // The background half of a frame: the screen's own frames do the same while it is drawn.
   const pump = () => {
-    advanceTo(performance.now(), { keys: lastKeys });
+    // A match nobody has been shown yet waits for its screen, unless this tab is hidden and the others are waiting on it.
+    if (ticked || document.hidden) advanceTo(performance.now(), { keys: lastKeys });
     settle();
     report();
   };
 
   const start = () => {
-    if (running) return;
+    if (running || left) return;
     running = true;
-    void poll();
+    void poll(++runs);
     pumpTimer = window.setInterval(pump, BACKGROUND_PUMP_MS);
   };
 
   const stop = () => {
     running = false;
+    runs++;
     window.clearTimeout(pollTimer);
     window.clearInterval(pumpTimer);
     stream?.stop();
@@ -369,6 +415,10 @@ export function onlineDriver(code: string, sessionId: string, match: SlugsMatch)
     heardAt = 0;
   };
 
+  // Not left to the first frame: a tab opened in the background draws none, and
+  // would look silent to the others, and be offered to them, with its match running.
+  start();
+
   return {
     code,
     seat,
@@ -376,6 +426,7 @@ export function onlineDriver(code: string, sessionId: string, match: SlugsMatch)
     tick(now: number, input: Input): SlugsState {
       // The screen is mounted twice in development (StrictMode) and disposes the first.
       start();
+      ticked = true;
       lastKeys = input.keys;
       advanceTo(now, input);
       settle();
@@ -392,21 +443,26 @@ export function onlineDriver(code: string, sessionId: string, match: SlugsMatch)
       for (const other of ls.seats) {
         if (other === seat || !match.players[other]) continue;
         const name = names.get(other)!;
-        const left = !m || m.game !== ls.game ? false : !m.players[other] || m.out?.[other] !== undefined || m.gone === other;
+        const gone = forfeit?.gone === other || (m?.game === ls.game && (!m.players[other] || m.out?.[other] !== undefined));
         const ear = ears[other];
         const state = { seat: other, name, waited: waited === other, mayGo: mayGo(other) };
-        if (left) others.push({ ...state, state: 'left' });
+        if (gone) {
+          others.push({ ...state, state: 'left' });
+          continue;
+        }
         // Counted to the last read and not to now: while this client hears nothing, the silence is its own.
-        else if (ear && heard && m?.status === 'playing' && readAt - ear.at > (waited === other ? QUIET_WAITED_MS : QUIET_MS)) {
-          others.push({ ...state, state: 'stalled' });
-        } else others.push({ ...state, state: 'here' });
+        const quiet = ear && heard && m?.status === 'playing' ? readAt - ear.at : 0;
+        const still = stall?.seat === other ? readAt - stall.at : 0;
+        if (quiet > (waited === other ? QUIET_WAITED_MS : QUIET_MS) || still > QUIET_WAITED_MS) others.push({ ...state, state: 'stalled' });
+        else others.push({ ...state, state: 'here' });
       }
       let result: OnlineStatus['result'] = null;
-      if (m && forfeited()) result = { winner: m.winner!, forfeit: true, ended: false, mine: m.winner === seat };
+      const winner = resultOf(ls);
+      if (forfeit) result = { winner: forfeit.winner, forfeit: true, ended: false, mine: forfeit.winner === seat };
       else if (ended()) result = { winner: 'draw', forfeit: false, ended: true, mine: false };
-      else {
-        const winner = resultOf(ls);
-        if (winner !== null) result = { winner, forfeit: false, ended: false, mine: winner === seat };
+      else if (winner !== null) result = { winner, forfeit: false, ended: false, mine: winner === seat };
+      else if (stuckAt !== null && readAt - stuckAt > STUCK_MS && m?.winner) {
+        result = { winner: m.winner, forfeit: m.winner !== 'draw', ended: m.winner === 'draw', mine: m.winner === seat };
       }
       return {
         link: running && now - readAt > LOST_MS ? 'lost' : 'connected',
@@ -419,9 +475,12 @@ export function onlineDriver(code: string, sessionId: string, match: SlugsMatch)
         others,
         result,
         next: Boolean(m && m.game > ls.game),
+        closed: !result && (goneReads >= GONE_READS || (m?.game === ls.game && m.status === 'waiting')),
+        away: m?.game === ls.game && m.out?.[seat] !== undefined,
       };
     },
     async leave() {
+      left = true;
       stop();
       rememberRoom(null);
       // The room's promise, not ls.promised: that runs ahead of a write still in
@@ -433,7 +492,7 @@ export function onlineDriver(code: string, sessionId: string, match: SlugsMatch)
       if (!mayGo(other)) return false;
       const stored = room?.s?.[other];
       if (ls.seats.length === 2) await recordResult(code, ls.game, 'draw');
-      else await vacateSeat(code, other, stored?.game === ls.game ? stored.k : 0);
+      else await vacateSeat(code, other, stored?.game === ls.game ? stored.k : 0, ls.game);
       return true;
     },
     // Not a forfeit: the screen disposes on unmount, which a reload or StrictMode also does.

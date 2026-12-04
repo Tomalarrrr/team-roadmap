@@ -401,6 +401,12 @@ select.input {
   text-overflow: ellipsis;
 }
 
+/* The bars let the field under them be pressed; the plates on them do not. */
+.clock,
+.note,
+.wind,
+.teams { pointer-events: auto; }
+
 button.note {
   border: 0;
   font: inherit;
@@ -751,9 +757,9 @@ button.note:hover { background: var(--plate-hover); }
   gap: 8px;
 }
 
-/* Touch: shown only where there is no keyboard to speak of. */
+/* Touch: shown where the main pointer is a finger, and anywhere else once one has been used. */
 
-.touchPad { display: none; }
+.pads { display: none; }
 
 @media (prefers-reduced-motion: reduce) {
   .teamFill { transition: none; }
@@ -776,18 +782,26 @@ button.note:hover { background: var(--plate-hover); }
   .weaponCells { grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); }
 }
 
-@media (pointer: coarse) {
+.battle[data-touch] {
   .panelKeys,
   .goKey { display: none; }
 
-  .battle .centre .secondaryBtn,
-  .battle .centre .primaryBtn { height: 44px; }
+  .centre .secondaryBtn,
+  .centre .primaryBtn { height: 44px; }
 
   /* The readouts sit above the thumbs; the pads take the two bottom corners. */
   .bottomBar {
     grid-template-areas:
       'clock teams wind'
-      'pad . act';
+      'pads pads pads';
+  }
+
+  .pads {
+    grid-area: pads;
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 8px;
   }
 
   .touchPad {
@@ -797,8 +811,10 @@ button.note:hover { background: var(--plate-hover); }
     pointer-events: auto;
   }
 
-  .touchPad[data-area='pad'] { grid-area: pad; }
-  .touchPad[data-area='act'] { grid-area: act; justify-self: end; }
+  .touchPad[data-area='act'] {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
 
   .touchBtn {
     width: 48px;
@@ -814,6 +830,7 @@ button.note:hover { background: var(--plate-hover); }
   }
 
   .touchBtn:active,
+  .touchBtn[aria-pressed='true'],
   .touchBtn[aria-expanded='true'] { background: var(--plate-hover); }
 
   .touchWide { width: auto; padding: 0 14px; }
@@ -825,18 +842,22 @@ button.note:hover { background: var(--plate-hover); }
   }
 }
 
-/* A phone held upright has no room for both pads side by side (210 px and up to 322 px), so
-   each takes a row; the actions wrap from the right on the narrowest screens. */
-@media (pointer: coarse) and (max-width: 600px) {
-  .bottomBar {
-    grid-template-areas:
-      'clock teams wind'
-      'pad pad pad'
-      'act act act';
+/* A phone held upright has no room for both pads side by side, so each takes a row; the actions
+   wrap from the right on the narrowest screens. */
+@media (max-width: 600px) and (min-height: 401px) {
+  .battle[data-touch] .pads {
+    flex-direction: column;
+    align-items: stretch;
   }
+}
 
-  .touchPad[data-area='pad'] { justify-self: start; }
-  .touchPad[data-area='act'] { flex-wrap: wrap; justify-content: flex-end; }
+/* The smallest phones on their side have no height for two rows, so the pads shrink to share one. */
+@media (max-width: 600px) and (max-height: 400px) {
+  .battle[data-touch] {
+    .touchPad { gap: 2px; }
+    .touchBtn:not(.touchWide, .touchFire) { width: 40px; height: 40px; }
+    .touchWide { padding: 0 8px; }
+  }
 }
 
 @media (max-width: 480px) {

@@ -257,7 +257,7 @@ describe('a player who goes silent', () => {
     expect(other('c').mayGo).toBe(false);
     expect(await driver.goOnWithout('c')).toBe(false);
     expect(await driver.goOnWithout('b')).toBe(true);
-    expect(vi.mocked(api.vacateSeat).mock.calls).toEqual([['QX7Z', 'b', 30]]);
+    expect(vi.mocked(api.vacateSeat).mock.calls).toEqual([['QX7Z', 'b', 30, 1]]);
     expect(api.recordResult).not.toHaveBeenCalled();
     at.m = { ...at.m, out: { b: 30 } };
     await run(1000);
@@ -278,10 +278,12 @@ describe('a player who goes silent', () => {
   });
 
   it('can no longer be gone on without once heard from', async () => {
-    const { driver, run, at, other } = await client('a', matchOf('a', 'b'));
+    const { driver, run, at, other, tick } = await client('a', matchOf('a', 'b'));
     await run(3000);
     at.beating.clear();
     await run(95_000);
+    // Heard from with inputs: writes that bring none still hold the match, and stay on offer.
+    at.k = tick() + 200;
     at.beating.add('b');
     await run(1000);
     expect(other('b')).toMatchObject({ state: 'here', mayGo: false });
@@ -298,6 +300,21 @@ describe('a player who goes silent', () => {
     vi.spyOn(performance, 'now').mockImplementation(() => real() + 600_000);
     await run(1000);
     expect(other('b')).toMatchObject({ state: 'here', mayGo: false });
+    driver.dispose();
+  });
+
+  it('does not count the time this machine was asleep against a seat whose writes bring no inputs', async () => {
+    const { driver, run, other } = await client('a', matchOf('a', 'b'));
+    // Its turn comes after this player's: from then the match stands still for it.
+    for (let i = 0; i < 120 && !other('b').waited; i++) await run(1000);
+    await run(3000);
+    expect(other('b')).toMatchObject({ waited: true, mayGo: false });
+    const real = performance.now.bind(performance);
+    vi.spyOn(performance, 'now').mockImplementation(() => real() + 600_000);
+    await run(1000);
+    expect(other('b').mayGo).toBe(false);
+    await run(95_000);
+    expect(other('b').mayGo).toBe(true);
     driver.dispose();
   });
 
