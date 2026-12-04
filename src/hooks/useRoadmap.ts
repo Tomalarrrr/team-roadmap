@@ -57,6 +57,12 @@ const batchWithRetry = (updates: Record<string, unknown>) =>
 // that a single edit persists promptly. Optimistic UI is unaffected.
 const WRITE_DEBOUNCE_MS = 400;
 
+/** A change shown on the board and not yet saved: the board it started from, and what it made it. */
+interface UnsavedChange {
+  before: RoadmapData;
+  after: RoadmapData;
+}
+
 const DEFAULT_DATA: RoadmapData = {
   projects: [],
   teamMembers: [],
@@ -180,8 +186,11 @@ export function useRoadmap() {
     () => createWriteCoalescer(WRITE_DEBOUNCE_MS, { onBurstStart: startSaving, onBurstEnd: finishSaving }),
     [startSaving, finishSaving]
   );
-  // Per-key pre-burst snapshot, used to roll back if a coalesced write fails.
-  const writeRollbackRef = useRef<Map<string, RoadmapData>>(new Map());
+  // The change each project's current burst is making, until its write goes.
+  const burstRef = useRef<Map<string, UnsavedChange>>(new Map());
+  // Every change not yet saved, oldest first. A change starts from a board that
+  // may hold an earlier one still out; see undoUnsaved.
+  const unsavedRef = useRef<UnsavedChange[]>([]);
 
   // Don't lose a debounced edit if the tab is hidden/closed or the hook unmounts
   // mid-window: flush any pending coalesced writes immediately.
@@ -354,12 +363,29 @@ export function useRoadmap() {
     };
   }, []);
 
+  const beginChange = useCallback((before: RoadmapData, after: RoadmapData): UnsavedChange => {
+    const change = { before, after };
+    unsavedRef.current.push(change);
+    return change;
+  }, []);
+  const endChange = useCallback((change: UnsavedChange) => {
+    unsavedRef.current = unsavedRef.current.filter((c) => c !== change);
+  }, []);
+
   // Take back a change that was not saved, leaving other saves as they are. The
   // error returned is what to tell the person. The board is read again: a write whose
   // answer was lost may have landed.
-  const undoUnsaved = useCallback((before: RoadmapData, after: RoadmapData, error: unknown): Error => {
+  // A change started after this one may have been made on top of it, and would
+  // put this one's value back if it failed too, so this one is taken out of theirs.
+  const undoUnsaved = useCallback((change: UnsavedChange, error: unknown): Error => {
     console.error('Save failed, undoing it:', error);
+    const { before, after } = change;
     dataRef.current = undoChange(dataRef.current, before, after);
+    const changes = unsavedRef.current;
+    for (const later of changes.slice(changes.indexOf(change) + 1)) {
+      later.before = undoChange(later.before, before, after);
+      later.after = undoChange(later.after, before, after);
+    }
     setData(dataRef.current);
     const told = new Error('That change could not be saved, so it was undone. Check the connection and try again.', { cause: error });
     setSaveError(told.message);
@@ -390,16 +416,18 @@ export function useRoadmap() {
     setData(sanitizedData);
     setSaveError(null);
     startSaving();
+    const change = beginChange(before, sanitizedData);
 
     try {
       await (write ? write() : saveWithRetry(sanitizedData));
       setLastSaved(new Date());
     } catch (error) {
-      throw undoUnsaved(before, sanitizedData, error);
+      throw undoUnsaved(change, error);
     } finally {
+      endChange(change);
       finishSaving();
     }
-  }, [startSaving, finishSaving, undoUnsaved]);
+  }, [startSaving, finishSaving, beginChange, endChange, undoUnsaved]);
 
   const clearError = useCallback(() => setSaveError(null), []);
 
@@ -434,6 +462,7 @@ export function useRoadmap() {
     dataRef.current = after;
     setData(after);
     startSaving();
+    const change = beginChange(currentData, after);
 
     try {
       // Granular Firebase update - only updates this specific team member by ID
@@ -454,11 +483,12 @@ export function useRoadmap() {
       analytics.memberUpdated(memberId);
       setLastSaved(new Date());
     } catch (error) {
-      throw undoUnsaved(currentData, after, error);
+      throw undoUnsaved(change, error);
     } finally {
+      endChange(change);
       finishSaving();
     }
-  }, [startSaving, finishSaving, undoUnsaved]);
+  }, [startSaving, finishSaving, beginChange, endChange, undoUnsaved]);
 
   const deleteTeamMember = useCallback(async (memberId: string) => {
     const currentData = dataRef.current;
@@ -554,23 +584,30 @@ export function useRoadmap() {
     setData(dataRef.current);
 
     const key = `project:${projectId}`;
-    // Capture the pre-burst snapshot once, on the first edit of a burst.
-    if (!writeCoalescer.has(key)) writeRollbackRef.current.set(key, currentData);
+    // A burst is one change, from the board before its first edit. What it
+    // changed is known when its write goes.
+    if (!writeCoalescer.has(key)) burstRef.current.set(key, beginChange(currentData, currentData));
 
     writeCoalescer.schedule(key, async () => {
-      const rollback = writeRollbackRef.current.get(key);
-      writeRollbackRef.current.delete(key);
+      const change = burstRef.current.get(key)!;
+      burstRef.current.delete(key);
       // Diff the *accumulated* burst against the pre-burst snapshot, then write
       // only the changed fields. Reading from dataRef here (not the closed-over
       // value) captures every edit in the burst — polls are suppressed while
       // saving, so dataRef only reflects our own optimistic edits. This both
       // coalesces the burst into one write and avoids clobbering a concurrent
       // edit to other fields of the same project.
-      const before = rollback?.projects.find(p => p.id === projectId);
+      const before = change.before.projects.find(p => p.id === projectId);
       const after = dataRef.current.projects.find(p => p.id === projectId);
-      if (!after) return; // project was deleted mid-burst
-      const patch = changedFields(before, after);
-      if (Object.keys(patch).length === 0) return; // nothing actually changed
+      const patch = after ? changedFields(before, after) : {};
+      // Nothing to send if the project was deleted mid-burst or nothing changed.
+      if (!before || !after || Object.keys(patch).length === 0) {
+        endChange(change);
+        return;
+      }
+      // Written as this edit alone: the rest of the board may have changed since.
+      const alone = { ...before, ...Object.fromEntries(Object.keys(patch).map((k) => [k, after[k as keyof Project]])) };
+      change.after = { ...change.before, projects: change.before.projects.map(p => p.id === projectId ? alone : p) };
       try {
         await withRetry(() => updateProjectAtPath(projectId, sanitizeForFirebase(patch)), {
           maxRetries: 3,
@@ -579,18 +616,16 @@ export function useRoadmap() {
         analytics.projectUpdated(projectId);
         setLastSaved(new Date());
       } catch (error) {
-        // Written as this edit alone: the rest of the board may have changed since.
-        if (rollback && before) {
-          const alone = { ...before, ...Object.fromEntries(Object.keys(patch).map((k) => [k, after[k as keyof Project]])) };
-          undoUnsaved(rollback, { ...rollback, projects: rollback.projects.map(p => p.id === projectId ? alone : p) }, error);
-        }
+        undoUnsaved(change, error);
+      } finally {
+        endChange(change);
       }
     });
 
     // Resolve immediately: the optimistic update is already applied and the
     // persisted write is coalesced. Failures surface via saveError, not a reject.
     return Promise.resolve();
-  }, [writeCoalescer, undoUnsaved]);
+  }, [writeCoalescer, beginChange, endChange, undoUnsaved]);
 
   const deleteProject = useCallback(async (projectId: string) => {
     const currentData = dataRef.current;
@@ -669,6 +704,7 @@ export function useRoadmap() {
     dataRef.current = after;
     setData(after);
     startSaving();
+    const change = beginChange(currentData, after);
 
     try {
       // Granular Firebase update - only updates this specific milestone by ID
@@ -680,11 +716,12 @@ export function useRoadmap() {
       analytics.milestoneUpdated(milestoneId);
       setLastSaved(new Date());
     } catch (error) {
-      throw undoUnsaved(currentData, after, error);
+      throw undoUnsaved(change, error);
     } finally {
+      endChange(change);
       finishSaving();
     }
-  }, [startSaving, finishSaving, undoUnsaved]);
+  }, [startSaving, finishSaving, beginChange, endChange, undoUnsaved]);
 
   const deleteMilestone = useCallback(async (projectId: string, milestoneId: string) => {
     const currentData = dataRef.current;
@@ -787,6 +824,7 @@ export function useRoadmap() {
     dataRef.current = after;
     setData(after);
     startSaving();
+    const change = beginChange(currentData, after);
 
     try {
       // Granular Firebase update - only updates this specific dependency by ID
@@ -797,11 +835,12 @@ export function useRoadmap() {
       });
       setLastSaved(new Date());
     } catch (error) {
-      throw undoUnsaved(currentData, after, error);
+      throw undoUnsaved(change, error);
     } finally {
+      endChange(change);
       finishSaving();
     }
-  }, [startSaving, finishSaving, undoUnsaved]);
+  }, [startSaving, finishSaving, beginChange, endChange, undoUnsaved]);
 
   // Leave block operations
   const addLeaveBlock = useCallback(async (leaveBlock: Omit<LeaveBlock, 'id'>) => {
@@ -829,6 +868,7 @@ export function useRoadmap() {
     dataRef.current = after;
     setData(after);
     startSaving();
+    const change = beginChange(currentData, after);
 
     try {
       // Granular Firebase update - only updates this specific leave block by ID
@@ -839,11 +879,12 @@ export function useRoadmap() {
       });
       setLastSaved(new Date());
     } catch (error) {
-      throw undoUnsaved(currentData, after, error);
+      throw undoUnsaved(change, error);
     } finally {
+      endChange(change);
       finishSaving();
     }
-  }, [startSaving, finishSaving, undoUnsaved]);
+  }, [startSaving, finishSaving, beginChange, endChange, undoUnsaved]);
 
   const deleteLeaveBlock = useCallback(async (leaveId: string) => {
     const currentData = dataRef.current;

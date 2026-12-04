@@ -109,8 +109,7 @@ describe('a save that fails', () => {
     await later(500);
     await act(async () => one.fail());
     await act(async () => two.fail());
-    // The second save was made on top of the first, so undoing it leaves the first's title.
-    expect(titles()).toEqual(['a2', 'b']);
+    expect(titles()).toEqual(['a', 'b']);
     await later(2_000);
     await act(async () => { expect(deliver(board(), Date.now())).toBe(true); });
     expect(titles()).toEqual(['a', 'b']);
@@ -124,6 +123,95 @@ describe('a save that fails', () => {
     expect(titles()).toEqual(['a2', 'b']);
     expect(hook.saveError).toBeNull();
     expect(api.forceReconnect).not.toHaveBeenCalled();
+  });
+});
+
+describe('saves that fail one after another', () => {
+  const dates = () => [hook.data.projects[0].startDate, hook.data.projects[0].endDate];
+
+  it('leave no title that never reached the server', async () => {
+    const one = held(api.updateProjectAtPath);
+    const two = held(api.updateProjectAtPath);
+    act(() => { void hook.updateProject('a', { title: 'a2' }); });
+    await later(500);
+    act(() => { void hook.updateProject('a', { title: 'a3' }); });
+    await later(500);
+    await act(async () => one.fail());
+    expect(titles()).toEqual(['a3', 'b']);
+    await act(async () => two.fail());
+    expect(titles()).toEqual(['a', 'b']);
+  });
+
+  it.each([
+    ['before', false],
+    ['after', true],
+  ])('leave both dates as saved when the second edit is sent %s the first fails', async (_, sentFirst) => {
+    const one = held(api.updateProjectAtPath);
+    const two = held(api.updateProjectAtPath);
+    act(() => { void hook.updateProject('a', { startDate: '2026-11-21' }); });
+    await later(500);
+    act(() => { void hook.updateProject('a', { endDate: '2026-12-21' }); });
+    if (sentFirst) await later(500);
+    await act(async () => one.fail());
+    if (!sentFirst) await later(500);
+    expect(dates()).toEqual(['2026-11-20', '2026-12-21']);
+    // Only what the second edit changed is sent.
+    expect(vi.mocked(api.updateProjectAtPath).mock.calls[1][1]).toEqual({ endDate: '2026-12-21' });
+    await act(async () => two.fail());
+    expect(dates()).toEqual(['2026-11-20', '2026-12-20']);
+  });
+
+  it('bring back a deleted project as it was saved, not as an edit that failed', async () => {
+    const one = held(api.updateProjectAtPath);
+    const two = held(api.batchUpdate);
+    act(() => { void hook.updateProject('a', { title: 'a2' }); });
+    await later(500);
+    let err: unknown;
+    act(() => { hook.deleteProject('a').catch((e) => { err = e; }); });
+    await act(async () => one.fail());
+    await act(async () => two.fail());
+    expect((err as Error).message).toBe(TOLD);
+    expect(titles()).toEqual(['a', 'b']);
+  });
+
+  it('do not bring back a project deleted again since', async () => {
+    const deleted = held(api.batchUpdate);
+    const edited = held(api.updateProjectAtPath);
+    let err: unknown;
+    act(() => { hook.deleteProject('b').catch((e) => { err = e; }); });
+    act(() => { void hook.updateProject('a', { title: 'a2' }); });
+    await later(500);
+    await act(async () => deleted.fail());
+    expect((err as Error).message).toBe(TOLD);
+    expect(titles()).toEqual(['a2', 'b']);
+    await act(async () => hook.deleteProject('b'));
+    await act(async () => edited.fail());
+    expect(titles()).toEqual(['a']);
+  });
+
+  it('do not touch a change made before the one that failed', async () => {
+    const one = held(api.updateProjectAtPath);
+    const two = held(api.updateProjectAtPath);
+    act(() => { void hook.updateProject('a', { title: 'a2' }); });
+    await later(500);
+    act(() => { void hook.updateProject('a', { title: 'a' }); });
+    await later(500);
+    await act(async () => two.fail());
+    expect(titles()).toEqual(['a2', 'b']);
+    await act(async () => one.fail());
+    expect(titles()).toEqual(['a', 'b']);
+  });
+
+  it('control: after one that saved, a failure goes back to what it saved', async () => {
+    const one = held(api.updateProjectAtPath);
+    const two = held(api.updateProjectAtPath);
+    act(() => { void hook.updateProject('a', { title: 'a2' }); });
+    await later(500);
+    act(() => { void hook.updateProject('a', { title: 'a3' }); });
+    await later(500);
+    await act(async () => one.done());
+    await act(async () => two.fail());
+    expect(titles()).toEqual(['a2', 'b']);
   });
 });
 
