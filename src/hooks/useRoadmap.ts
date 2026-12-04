@@ -604,7 +604,7 @@ export function useRoadmap() {
       // The old EPR flag loads as the EPR tag (normalizeData), so the
       // tags held here can have a tag the stored ones lack. Clearing the flag
       // writes the tags with it, or EPR would go too.
-      if (after && 'epr' in patch && after.epr !== true) patch.tags = after.tags;
+      if (before?.epr === true && after && after.epr !== true) patch.tags = after.tags;
       // Nothing to send if the project was deleted mid-burst or nothing changed.
       if (!before || !after || Object.keys(patch).length === 0) {
         endChange(change);

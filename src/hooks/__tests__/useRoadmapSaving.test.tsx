@@ -301,3 +301,14 @@ describe('a project stored with the old EPR flag', () => {
     expect(vi.mocked(api.updateProjectAtPath).mock.calls[0]).toEqual(['a', { title: 'a2' }]);
   });
 });
+
+describe('a project stored with the old flag set to false', () => {
+  it('clears it without rewriting its tags', async () => {
+    const unflagged = { ...project('a'), epr: false, tags: ['Clinical'] };
+    await act(async () => { deliver({ ...board(), projects: [unflagged, project('b')] }, Date.now()); });
+    expect(hook.data.projects[0].tags).toEqual(['Clinical']);
+    act(() => { void hook.updateProject('a', { epr: undefined }); });
+    await later(450);
+    expect(vi.mocked(api.updateProjectAtPath).mock.calls[0]).toEqual(['a', { epr: null }]);
+  });
+});

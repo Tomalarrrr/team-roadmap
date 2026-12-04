@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useMemo, useRef, useState, type ReactNode } from 'react';
 import { addMonths, addWeeks, format, parseISO, subDays } from 'date-fns';
 import { projectSchema, validateForm } from '../utils/validation';
 import { STATUS_COLORS, DEFAULT_STATUS_COLOR, normalizeStatusColor, isOnHold } from '../utils/statusColors';
@@ -89,7 +89,6 @@ interface ProjectWizardProps {
   onCancel: () => void;
   onDelete?: () => void;
   isEditing?: boolean;
-  hideOwner?: boolean;
 }
 
 // One-click lengths, measured from the start date. A preset ends the day before
@@ -143,7 +142,6 @@ export function ProjectWizard({
   onCancel,
   onDelete,
   isEditing = false,
-  hideOwner = false,
 }: ProjectWizardProps) {
   const formRef = useRef<HTMLFormElement>(null);
   const [title, setTitle] = useState(initialValues?.title || '');
@@ -250,7 +248,7 @@ export function ProjectWizard({
   const validateDetails = (): Record<string, string> => {
     const e: Record<string, string> = {};
     if (!title.trim()) e.title = 'Enter a project name';
-    if (!hideOwner && !owner.trim()) e.owner = 'Choose who leads it';
+    if (!owner.trim()) e.owner = 'Choose who leads it';
     if (!startDate) e.startDate = 'Choose a start date';
     if (!endDate) e.endDate = 'Choose an end date';
     if (startDate && endDate && new Date(endDate) < new Date(startDate)) {
@@ -328,9 +326,9 @@ export function ProjectWizard({
       await onSubmit({
         ...details,
         ...(tagsEdited && { tags: finalTags }),
-        // The old EPR flag already shows here as the EPR tag (utils/projectTags.ts);
-        // saving clears it, and the save writes the tags with it (useRoadmap).
-        ...(initialValues?.epr === true && { epr: undefined }),
+        // The old EPR flag (true shows here as the EPR tag, see utils/projectTags.ts)
+        // is cleared by this save; when it was true the save writes the tags too (useRoadmap).
+        ...(initialValues?.epr !== undefined && { epr: undefined }),
         // Sent only when changed, and as an explicit undefined when cleared:
         // the save is a field-level merge, so an absent key would leave the old
         // value in place.
@@ -352,7 +350,6 @@ export function ProjectWizard({
     'aria-describedby': errors[key] ? `${FIELD_IDS[key]}-error` : undefined,
   });
   const otherErrors = Object.entries(errors).filter(([k, msg]) => msg && !FIELD_IDS[k]).map(([, msg]) => msg);
-  const choiceCount = (hideOwner ? 0 : 1) + 1;
   const tagSuggestions = knownTags.filter(t => !tags.includes(t) && !programmeOptions.includes(t));
   const programmeSuggestions = programmeOptions.filter(p => p !== programme);
   const removeIcon = (
@@ -416,25 +413,23 @@ export function ProjectWizard({
           {fieldError('title')}
         </div>
 
-        <div className={s.choices} style={{ '--cols': Math.max(2, choiceCount) } as CSSProperties}>
-          {!hideOwner && (
-            <div>
-              <Field label="Lead" htmlFor="pw-owner">
-                <select
-                  id="pw-owner"
-                  value={owner}
-                  onChange={(e) => { setOwner(e.target.value); clearError('owner'); }}
-                  className={`${s.input} ${s.select} ${owner ? '' : s.empty} ${errors.owner ? s.invalid : ''}`}
-                  {...invalid('owner')}
-                >
-                  <option value="" disabled>Choose a person</option>
-                  {ownerOptions.map(name => <option key={name} value={name}>{name}</option>)}
-                </select>
-                <Chevron />
-              </Field>
-              {fieldError('owner')}
-            </div>
-          )}
+        <div className={s.choices}>
+          <div>
+            <Field label="Lead" htmlFor="pw-owner">
+              <select
+                id="pw-owner"
+                value={owner}
+                onChange={(e) => { setOwner(e.target.value); clearError('owner'); }}
+                className={`${s.input} ${s.select} ${owner ? '' : s.empty} ${errors.owner ? s.invalid : ''}`}
+                {...invalid('owner')}
+              >
+                <option value="" disabled>Choose a person</option>
+                {ownerOptions.map(name => <option key={name} value={name}>{name}</option>)}
+              </select>
+              <Chevron />
+            </Field>
+            {fieldError('owner')}
+          </div>
           <Field label="Status" htmlFor="pw-status">
             <span className={s.statusDot} style={{ backgroundColor: statusColor }} />
             <select

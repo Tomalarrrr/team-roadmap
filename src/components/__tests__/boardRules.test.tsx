@@ -227,6 +227,14 @@ describe('board rules, capacity and programme views', () => {
       expect(onSubmit.mock.calls[0][0].epr).toBeUndefined();
     });
 
+    it('clears a stored false flag too, so no stored flag outlives its rule', async () => {
+      const onSubmit = vi.fn();
+      const el = open(onSubmit, project('p1', { title: 'Ward handover', epr: false }));
+      await submit(el);
+      expect('epr' in onSubmit.mock.calls[0][0]).toBe(true);
+      expect(onSubmit.mock.calls[0][0].epr).toBeUndefined();
+    });
+
     it('control: a project without the flag sends no epr key', async () => {
       const onSubmit = vi.fn();
       const el = open(onSubmit, project('p1', { title: 'Ward handover', tags: ['EPR'] }));

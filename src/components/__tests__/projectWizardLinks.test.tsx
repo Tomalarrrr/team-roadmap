@@ -54,7 +54,7 @@ describe('ProjectWizard SharePoint links and size', () => {
     container = null;
   });
 
-  function mount(onSubmit: (values: Record<string, unknown>) => void, mode: 'edit' | 'new' = 'edit') {
+  function mount(onSubmit: (values: Record<string, unknown>) => void, mode: 'edit' | 'new' = 'edit', lead = 'Amy') {
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -71,11 +71,11 @@ describe('ProjectWizard SharePoint links and size', () => {
         />
       ) : (
         <ProjectWizard
-          initialValues={{ owner: 'Amy', startDate: '2026-01-01', endDate: '2026-03-01' }}
+          initialValues={{ owner: lead, startDate: '2026-01-01', endDate: '2026-03-01' }}
+          teamMembers={[{ id: 'm1', name: 'Amy', jobTitle: 'PM' }, { id: 'm2', name: 'Ben', jobTitle: 'PM' }]}
           projects={[editing]}
           onSubmit={onSubmit}
           onCancel={() => {}}
-          hideOwner
         />
       )
     ));
@@ -160,5 +160,17 @@ describe('ProjectWizard SharePoint links and size', () => {
     await submit();
     expect(onSubmit).not.toHaveBeenCalled();
     expect(el.textContent).toContain(`Answer the last ${SCORING_CRITERIA.length - 1} to set the size`);
+  });
+
+  it('opens a new project with its Lead chosen, and will not save one without a Lead', async () => {
+    const onSubmit = vi.fn();
+    const { el, submit } = mount(onSubmit, 'new', '');
+    const lead = el.querySelector<HTMLSelectElement>('#pw-owner')!;
+    expect([...lead.options].map(o => o.textContent)).toEqual(['Choose a person', 'Amy', 'Ben']);
+    type(el.querySelector('#pw-title') as HTMLInputElement, 'New ward app');
+    await submit();
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(el.querySelector('#pw-owner-error')?.textContent).toBe('Choose who leads it');
+    expect(document.activeElement).toBe(lead);
   });
 });
